@@ -21,9 +21,9 @@
         </license>
     </licenses>
     <scm>
-        <url>https://github.com/GuicedEE/RabbitMQ</url>
-        <connection>scm:git:https://github.com/GuicedEE/RabbitMQ.git</connection>
-        <developerConnection>scm:git:https://github.com/GuicedEE/RabbitMQ.git</developerConnection>
+        <url>https://github.com/GuicedEE/GuicedRabbit</url>
+        <connection>scm:git:https://github.com/GuicedEE/GuicedRabbit.git</connection>
+        <developerConnection>scm:git:https://github.com/GuicedEE/GuicedRabbit.git</developerConnection>
     </scm>
     <developers>
         <developer>
