@@ -5,8 +5,7 @@ import io.vertx.rabbitmq.RabbitMQMessage;
 /**
  * Contract for consuming messages from a declared queue.
  */
-public interface QueueConsumer
-{
+public interface QueueConsumer {
     /**
      * Handles a single RabbitMQ message.
      *

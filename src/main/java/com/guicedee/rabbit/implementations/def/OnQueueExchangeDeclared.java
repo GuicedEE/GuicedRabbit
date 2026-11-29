@@ -5,8 +5,7 @@ import io.vertx.rabbitmq.RabbitMQClient;
 /**
  * Callback invoked once an exchange has been declared.
  */
-public interface OnQueueExchangeDeclared
-{
+public interface OnQueueExchangeDeclared {
     /**
      * Performs additional work after exchange declaration.
      *

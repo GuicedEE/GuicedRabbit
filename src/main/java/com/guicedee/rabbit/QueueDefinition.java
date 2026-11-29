@@ -1,6 +1,5 @@
 package com.guicedee.rabbit;
 
-
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -11,8 +10,7 @@ import java.lang.annotation.Target;
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.TYPE, ElementType.FIELD})
-public @interface QueueDefinition
-{
+public @interface QueueDefinition {
     /**
      * @return The queue name this definition applies to.
      */
@@ -27,5 +25,4 @@ public @interface QueueDefinition
      * @return The exchange name to bind to, or {@code default} to use the package exchange.
      */
     String exchange() default "default";
-
 }

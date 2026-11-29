@@ -31,7 +31,12 @@ public class QueuePublisher {
      * @param exchangeName    The exchange to publish to.
      * @param routingKey      The routing key to publish with.
      */
-    public QueuePublisher(RabbitMQClient client, boolean confirmPublish, QueueDefinition queueDefinition, String exchangeName, String routingKey) {
+    public QueuePublisher(
+            RabbitMQClient client,
+            boolean confirmPublish,
+            QueueDefinition queueDefinition,
+            String exchangeName,
+            String routingKey) {
         this.client = client;
         this.confirmPublish = confirmPublish;
         this.queueDefinition = queueDefinition;
@@ -45,45 +50,43 @@ public class QueuePublisher {
      * @param body The message body to publish.
      */
     public void publish(String body) {
-        sendMessage(client,confirmPublish,queueDefinition,exchangeName,routingKey,body);
+        sendMessage(client, confirmPublish, queueDefinition, exchangeName, routingKey, body);
     }
 
     /**
      * Publishes a message with optional confirmation handling and per-queue priority.
      */
-    private void sendMessage(RabbitMQClient client, boolean confirmPublish, QueueDefinition queueDefinition, String exchangeName, String routingKey, String body)
-    {
+    private void sendMessage(
+            RabbitMQClient client,
+            boolean confirmPublish,
+            QueueDefinition queueDefinition,
+            String exchangeName,
+            String routingKey,
+            String body) {
         AMQP.BasicProperties.Builder properties = new AMQP.BasicProperties.Builder();
-        if (queueDefinition.options()
-                .priority() != 0)
-        {
-            properties.priority(queueDefinition.options()
-                    .priority());
+        if (queueDefinition.options().priority() != 0) {
+            properties.priority(queueDefinition.options().priority());
         }
         Buffer message = Buffer.buffer(body);
 
-        if (confirmPublish)
-        {
+        if (confirmPublish) {
             log.trace("Message publishing to queue {} - {} / {}", routingKey, exchangeName, body);
             client.basicPublish(exchangeName, routingKey, message).onComplete(pubResult -> {
-                if (pubResult.succeeded())
-                {
+                if (pubResult.succeeded()) {
                     // Check the message got confirmed by the broker.
                     client.waitForConfirms().onComplete(waitResult -> {
                         if (waitResult.succeeded())
                             log.trace("Message published to queue {} - {}", routingKey, exchangeName);
-                        else
-                            waitResult.cause().printStackTrace();
+                        else waitResult.cause().printStackTrace();
                     });
-                } else
-                {
+                } else {
                     pubResult.cause().printStackTrace();
                 }
             });
         } else
             client.basicPublish(exchangeName, routingKey, message)
                     .onSuccess(v -> log.trace("Message published to queue {} - {}", routingKey, exchangeName))
-                    .onFailure(t-> log.error("Failed to publish message to queue {} - {}", routingKey, exchangeName, t));
+                    .onFailure(
+                            t -> log.error("Failed to publish message to queue {} - {}", routingKey, exchangeName, t));
     }
-
 }

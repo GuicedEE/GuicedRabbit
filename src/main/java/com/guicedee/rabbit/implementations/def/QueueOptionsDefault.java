@@ -9,8 +9,7 @@ import java.lang.annotation.Annotation;
  * Default, mutable implementation of {@link QueueOptions} used when no annotation is present.
  */
 @Setter
-public class QueueOptionsDefault implements QueueOptions
-{
+public class QueueOptionsDefault implements QueueOptions {
     private int priority;
     private int fetchCount;
     private boolean durable;
@@ -29,8 +28,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Max priority value for the queue.
      */
     @Override
-    public int priority()
-    {
+    public int priority() {
         return priority;
     }
 
@@ -38,8 +36,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Prefetch count for the consumer.
      */
     @Override
-    public int fetchCount()
-    {
+    public int fetchCount() {
         return fetchCount;
     }
 
@@ -47,8 +44,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether the queue is durable.
      */
     @Override
-    public boolean durable()
-    {
+    public boolean durable() {
         return durable;
     }
 
@@ -56,8 +52,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether the queue is auto-deleted.
      */
     @Override
-    public boolean delete()
-    {
+    public boolean delete() {
         return delete;
     }
 
@@ -65,8 +60,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether auto-ack is enabled.
      */
     @Override
-    public boolean autoAck()
-    {
+    public boolean autoAck() {
         return autoAck;
     }
 
@@ -74,8 +68,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether the queue is exclusive to the consumer.
      */
     @Override
-    public boolean consumerExclusive()
-    {
+    public boolean consumerExclusive() {
         return consumerExclusive;
     }
 
@@ -83,8 +76,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether only a single consumer is allowed.
      */
     @Override
-    public boolean singleConsumer()
-    {
+    public boolean singleConsumer() {
         return singleConsumer;
     }
 
@@ -92,8 +84,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Message time-to-live in milliseconds.
      */
     @Override
-    public int ttl()
-    {
+    public int ttl() {
         return ttl;
     }
 
@@ -101,8 +92,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether messages should not be delivered to the same connection.
      */
     @Override
-    public boolean noLocal()
-    {
+    public boolean noLocal() {
         return noLocal;
     }
 
@@ -110,8 +100,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether only the most recent messages are kept.
      */
     @Override
-    public boolean keepMostRecent()
-    {
+    public boolean keepMostRecent() {
         return keepMostRecent;
     }
 
@@ -119,8 +108,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Max internal queue size for the consumer buffer.
      */
     @Override
-    public int maxInternalQueueSize()
-    {
+    public int maxInternalQueueSize() {
         return maxInternalQueueSize;
     }
 
@@ -128,8 +116,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return The annotation type for this proxy implementation.
      */
     @Override
-    public Class<? extends Annotation> annotationType()
-    {
+    public Class<? extends Annotation> annotationType() {
         return QueueOptions.class;
     }
 
@@ -139,8 +126,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Always {@code true}.
      */
     @Override
-    public boolean equals(Object obj)
-    {
+    public boolean equals(Object obj) {
         return true;
     }
 
@@ -148,16 +134,14 @@ public class QueueOptionsDefault implements QueueOptions
      * @return A stable hash code for annotation compatibility.
      */
     @Override
-    public int hashCode()
-    {
+    public int hashCode() {
         return "0".hashCode();
     }
 
     /**
      * @return Whether message handling should be transactional.
      */
-    public boolean transacted()
-    {
+    public boolean transacted() {
         return transacted;
     }
 
@@ -165,8 +149,7 @@ public class QueueOptionsDefault implements QueueOptions
      * @return Whether consumers should auto-bind at startup.
      */
     @Override
-    public boolean autobind()
-    {
+    public boolean autobind() {
         return autobind;
     }
 

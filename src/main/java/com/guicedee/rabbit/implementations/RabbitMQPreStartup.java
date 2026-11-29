@@ -32,8 +32,7 @@ import java.util.stream.Collectors;
  * exchanges, queues, publishers, and consumers for later binding.
  */
 @Log4j2
-public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
-{
+public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> {
     /**
      * Root package declarations per connection
      */
@@ -58,13 +57,11 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * @param packageName The package to filter by.
      * @return Matching queue definitions keyed by queue name.
      */
-    public static Map<String, QueueDefinition> getQueueConsumerDefinitions(String packageName)
-    {
+    public static Map<String, QueueDefinition> getQueueConsumerDefinitions(String packageName) {
         Map<String, QueueDefinition> packageLimitedQueueDefinitions = new HashMap<>();
         queueExchangeNames.forEach((queueName, exchangeName) -> {
-            packageExchanges.forEach((pack,exchangeNam)->{
-                if(exchangeName.equals(exchangeNam))
-                {
+            packageExchanges.forEach((pack, exchangeNam) -> {
+                if (exchangeName.equals(exchangeNam)) {
                     packageLimitedQueueDefinitions.put(queueName, queueConsumerDefinitions.get(queueName));
                 }
             });
@@ -95,13 +92,11 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * @param packageName The package to filter by.
      * @return Matching queue definitions keyed by queue name.
      */
-    public static Map<String, QueueDefinition> getQueuePublisherDefinitions(String packageName)
-    {
+    public static Map<String, QueueDefinition> getQueuePublisherDefinitions(String packageName) {
         Map<String, QueueDefinition> packageLimitedQueueDefinitions = new HashMap<>();
         queueExchangeNames.forEach((queueName, exchangeName) -> {
-            packageExchanges.forEach((pack,exchangeNam)->{
-                if(pack.equals(packageName) && exchangeName.equals(exchangeNam))
-                {
+            packageExchanges.forEach((pack, exchangeNam) -> {
+                if (pack.equals(packageName) && exchangeName.equals(exchangeNam)) {
                     packageLimitedQueueDefinitions.put(queueName, queuePublisherDefinitions.get(queueName));
                 }
             });
@@ -133,15 +128,13 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     @Getter
     private static final Map<String, String> queueRoutingKeys = new HashMap<>();
 
-
     /**
      * Scans for RabbitMQ annotations and registers connection and queue metadata.
      *
      * @return Futures that complete once scanning has finished.
      */
     @Override
-    public List<Future<Boolean>> onStartup()
-    {
+    public List<Future<Boolean>> onStartup() {
         return List.of(VertXPreStartup.getVertx().executeBlocking(() -> {
             Set<Class<?>> completedConsumers = new HashSet<>();
 
@@ -157,250 +150,268 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
         }));
     }
 
-    private void processRegisteredConnections(Set<Class<?>> completedConsumers)
-    {
-        for (Class<?> connection : Discovery.annotatedClasses(RabbitConnectionOptions.class))
-        {
+    private void processRegisteredConnections(Set<Class<?>> completedConsumers) {
+        for (Class<?> connection : Discovery.annotatedClasses(RabbitConnectionOptions.class)) {
             if (!connection.getSimpleName().equals("package-info"))
                 registerConnection(connection.getPackageName(), connection, completedConsumers);
         }
-        for (Package connection : Discovery.registeredPackages())
-        {
+        for (Package connection : Discovery.registeredPackages()) {
             if (connection.isAnnotationPresent(RabbitConnectionOptions.class))
                 registerConnection(connection.getName(), connection, completedConsumers);
         }
     }
 
-    private void registerConnection(String packageName, AnnotatedElement connection, Set<Class<?>> completedConsumers)
-    {
-        registerPackageConnection(packageName, wrapConnectionOptions(connection.getAnnotation(RabbitConnectionOptions.class)));
+    private void registerConnection(String packageName, AnnotatedElement connection, Set<Class<?>> completedConsumers) {
+        registerPackageConnection(
+                packageName, wrapConnectionOptions(connection.getAnnotation(RabbitConnectionOptions.class)));
         boolean foundExchange = false;
-        for (Class<?> exchange : Discovery.annotatedClasses(QueueExchange.class))
-        {
-            if (!exchange.getSimpleName().equals("package-info") && inPackageTree(exchange.getPackageName(), packageName))
-            {
+        for (Class<?> exchange : Discovery.annotatedClasses(QueueExchange.class)) {
+            if (!exchange.getSimpleName().equals("package-info")
+                    && inPackageTree(exchange.getPackageName(), packageName)) {
                 registerExchange(exchange.getPackageName(), exchange, completedConsumers);
                 foundExchange = true;
             }
         }
-        for (Package exchange : Discovery.registeredPackages())
-        {
-            if (exchange.isAnnotationPresent(QueueExchange.class) && inPackageTree(exchange.getName(), packageName))
-            {
+        for (Package exchange : Discovery.registeredPackages()) {
+            if (exchange.isAnnotationPresent(QueueExchange.class) && inPackageTree(exchange.getName(), packageName)) {
                 registerExchange(exchange.getName(), exchange, completedConsumers);
                 foundExchange = true;
             }
         }
-        if (!foundExchange)
-            throw new IllegalStateException("No @QueueExchange Declared for Package - " + packageName);
+        if (!foundExchange) throw new IllegalStateException("No @QueueExchange Declared for Package - " + packageName);
     }
 
-    private void registerExchange(String packageName, AnnotatedElement exchange, Set<Class<?>> completedConsumers)
-    {
+    private void registerExchange(String packageName, AnnotatedElement exchange, Set<Class<?>> completedConsumers) {
         String name = registerExchange(packageName, exchange.getAnnotation(QueueExchange.class));
-        for (Class<?> type : Discovery.registeredClasses())
-        {
-            if (!inPackageTree(type.getPackageName(), packageName))
-                continue;
+        for (Class<?> type : Discovery.registeredClasses()) {
+            if (!inPackageTree(type.getPackageName(), packageName)) continue;
             if (QueueConsumer.class.isAssignableFrom(type) && type.isAnnotationPresent(QueueDefinition.class))
                 registerQueueConsumer(type, name, completedConsumers);
             registerQueuePublisher(type, name);
         }
     }
 
-    private static boolean inPackageTree(String actual, String root)
-    {
+    private static boolean inPackageTree(String actual, String root) {
         return actual.equals(root) || actual.startsWith(root + ".");
     }
 
     /**
      * Handles the discovery and registration of client connections and related artifacts.
      */
-    private void processClientConnections(ScanResult scanResult, Set<Class<?>> completedConsumers)
-    {
+    private void processClientConnections(ScanResult scanResult, Set<Class<?>> completedConsumers) {
         ClassInfoList clientConnections = scanResult.getClassesWithAnnotation(RabbitConnectionOptions.class);
 
         clientConnections.stream()
                 .distinct()
-                .forEach(clientConnection -> processClientConnection(scanResult, clientConnection, completedConsumers, false));
+                .forEach(clientConnection ->
+                        processClientConnection(scanResult, clientConnection, completedConsumers, false));
         clientConnections.stream()
                 .distinct()
-                .forEach(clientConnection -> processClientConnection(scanResult, clientConnection, completedConsumers, true));
+                .forEach(clientConnection ->
+                        processClientConnection(scanResult, clientConnection, completedConsumers, true));
     }
 
     /**
      * Processes a single connection annotation and discovers exchanges and queues.
      */
-    private void processClientConnection(ScanResult scanResult, ClassInfo clientConnection, Set<Class<?>> completedConsumers, boolean publishers)
-    {
+    private void processClientConnection(
+            ScanResult scanResult, ClassInfo clientConnection, Set<Class<?>> completedConsumers, boolean publishers) {
         log.debug("Found RabbitMQ Connection - {}", clientConnection.getName());
 
-        var connectionAnnotation = ClassLoading.loadClass(clientConnection).getAnnotation(RabbitConnectionOptions.class);
+        var connectionAnnotation =
+                ClassLoading.loadClass(clientConnection).getAnnotation(RabbitConnectionOptions.class);
         RabbitConnectionOptions wrappedConnectionOptions = wrapConnectionOptions(connectionAnnotation);
         registerPackageConnection(clientConnection.getPackageName(), wrappedConnectionOptions);
 
-        var classInfos = scanResult.getPackageInfo(clientConnection.getPackageName()).getClassInfoRecursive();
+        var classInfos =
+                scanResult.getPackageInfo(clientConnection.getPackageName()).getClassInfoRecursive();
         var exchanges = getExchanges(classInfos, clientConnection);
 
-        for (ClassInfo exchange : exchanges)
-        {
+        for (ClassInfo exchange : exchanges) {
             processExchange(exchange, completedConsumers, publishers);
         }
     }
 
-    private RabbitConnectionOptions wrapConnectionOptions(RabbitConnectionOptions connectionAnnotation)
-    {
+    private RabbitConnectionOptions wrapConnectionOptions(RabbitConnectionOptions connectionAnnotation) {
         String connectionName = connectionAnnotation.value();
-        return new RabbitConnectionOptions()
-        {
+        return new RabbitConnectionOptions() {
             @Override
-            public Class<? extends Annotation> annotationType()
-            {
+            public Class<? extends Annotation> annotationType() {
                 return RabbitConnectionOptions.class;
             }
 
             @Override
-            public String value()
-            {
+            public String value() {
                 return envForName(connectionName, "CONNECTION_NAME", connectionAnnotation.value());
             }
 
             @Override
-            public String uri()
-            {
+            public String uri() {
                 return envForName(connectionName, "URI", connectionAnnotation.uri());
             }
 
             @Override
-            public String[] addresses()
-            {
+            public String[] addresses() {
                 String addrStr = com.guicedee.client.Environment.getSystemPropertyOrEnvironment(
-                        java.util.List.of("RABBITMQ_" + connectionName.toUpperCase(java.util.Locale.ROOT).replace('-', '_').replace('.', '_') + "_ADDRESSES",
-                                "RABBITMQ_ADDRESSES"), ",", connectionAnnotation.addresses());
+                        java.util.List.of(
+                                "RABBITMQ_"
+                                        + connectionName
+                                                .toUpperCase(java.util.Locale.ROOT)
+                                                .replace('-', '_')
+                                                .replace('.', '_')
+                                        + "_ADDRESSES",
+                                "RABBITMQ_ADDRESSES"),
+                        ",",
+                        connectionAnnotation.addresses());
                 return addrStr.isBlank() ? new String[0] : addrStr.split(",");
             }
 
             @Override
-            public String user()
-            {
+            public String user() {
                 return envForName(connectionName, "USER", connectionAnnotation.user());
             }
 
             @Override
-            public String password()
-            {
+            public String password() {
                 return envForName(connectionName, "PASSWORD", connectionAnnotation.password());
             }
 
             @Override
-            public String host()
-            {
+            public String host() {
                 return envForName(connectionName, "HOST", connectionAnnotation.host());
             }
 
             @Override
-            public String virtualHost()
-            {
+            public String virtualHost() {
                 return envForName(connectionName, "VIRTUAL_HOST", connectionAnnotation.virtualHost());
             }
 
             @Override
-            public int port()
-            {
-                return Integer.parseInt(envForName(connectionName, "PORT", String.valueOf(connectionAnnotation.port())));
+            public int port() {
+                return Integer.parseInt(
+                        envForName(connectionName, "PORT", String.valueOf(connectionAnnotation.port())));
             }
 
             @Override
-            public int connectionTimeout()
-            {
-                return Integer.parseInt(envForName(connectionName, "CONNECTION_TIMEOUT", String.valueOf(connectionAnnotation.connectionTimeout())));
+            public int connectionTimeout() {
+                return Integer.parseInt(envForName(
+                        connectionName,
+                        "CONNECTION_TIMEOUT",
+                        String.valueOf(connectionAnnotation.connectionTimeout())));
             }
 
             @Override
-            public int requestedHeartbeat()
-            {
-                return Integer.parseInt(envForName(connectionName, "REQUESTED_HEARTBEAT", String.valueOf(connectionAnnotation.requestedHeartbeat())));
+            public int requestedHeartbeat() {
+                return Integer.parseInt(envForName(
+                        connectionName,
+                        "REQUESTED_HEARTBEAT",
+                        String.valueOf(connectionAnnotation.requestedHeartbeat())));
             }
 
             @Override
-            public int handshakeTimeout()
-            {
-                return Integer.parseInt(envForName(connectionName, "HANDSHAKE_TIMEOUT", String.valueOf(connectionAnnotation.handshakeTimeout())));
+            public int handshakeTimeout() {
+                return Integer.parseInt(envForName(
+                        connectionName, "HANDSHAKE_TIMEOUT", String.valueOf(connectionAnnotation.handshakeTimeout())));
             }
 
             @Override
-            public int requestedChannelMax()
-            {
-                return Integer.parseInt(envForName(connectionName, "REQUESTED_CHANNEL_MAX", String.valueOf(connectionAnnotation.requestedChannelMax())));
+            public int requestedChannelMax() {
+                return Integer.parseInt(envForName(
+                        connectionName,
+                        "REQUESTED_CHANNEL_MAX",
+                        String.valueOf(connectionAnnotation.requestedChannelMax())));
             }
 
             @Override
-            public long networkRecoveryInterval()
-            {
-                return Long.parseLong(envForName(connectionName, "NETWORK_RECOVERY_INTERVAL", String.valueOf(connectionAnnotation.networkRecoveryInterval())));
+            public long networkRecoveryInterval() {
+                return Long.parseLong(envForName(
+                        connectionName,
+                        "NETWORK_RECOVERY_INTERVAL",
+                        String.valueOf(connectionAnnotation.networkRecoveryInterval())));
             }
 
             @Override
-            public boolean automaticRecoveryEnabled()
-            {
-                return Boolean.parseBoolean(envForName(connectionName, "AUTOMATIC_RECOVERY_ENABLED", String.valueOf(connectionAnnotation.automaticRecoveryEnabled())));
+            public boolean automaticRecoveryEnabled() {
+                return Boolean.parseBoolean(envForName(
+                        connectionName,
+                        "AUTOMATIC_RECOVERY_ENABLED",
+                        String.valueOf(connectionAnnotation.automaticRecoveryEnabled())));
             }
 
             @Override
-            public boolean automaticRecoveryOnInitialConnection()
-            {
-                return Boolean.parseBoolean(envForName(connectionName, "AUTOMATIC_RECOVERY_ON_INITIAL_CONNECTION", String.valueOf(connectionAnnotation.automaticRecoveryOnInitialConnection())));
+            public boolean automaticRecoveryOnInitialConnection() {
+                return Boolean.parseBoolean(envForName(
+                        connectionName,
+                        "AUTOMATIC_RECOVERY_ON_INITIAL_CONNECTION",
+                        String.valueOf(connectionAnnotation.automaticRecoveryOnInitialConnection())));
             }
 
             @Override
-            public boolean includeProperties()
-            {
-                return Boolean.parseBoolean(envForName(connectionName, "INCLUDE_PROPERTIES", String.valueOf(connectionAnnotation.includeProperties())));
+            public boolean includeProperties() {
+                return Boolean.parseBoolean(envForName(
+                        connectionName,
+                        "INCLUDE_PROPERTIES",
+                        String.valueOf(connectionAnnotation.includeProperties())));
             }
 
             @Override
-            public boolean useNio()
-            {
-                return Boolean.parseBoolean(envForName(connectionName, "USE_NIO", String.valueOf(connectionAnnotation.useNio())));
+            public boolean useNio() {
+                return Boolean.parseBoolean(
+                        envForName(connectionName, "USE_NIO", String.valueOf(connectionAnnotation.useNio())));
             }
 
             @Override
-            public int reconnectAttempts()
-            {
-                return Integer.parseInt(envForName(connectionName, "RECONNECT_ATTEMPTS", String.valueOf(connectionAnnotation.reconnectAttempts())));
+            public int reconnectAttempts() {
+                return Integer.parseInt(envForName(
+                        connectionName,
+                        "RECONNECT_ATTEMPTS",
+                        String.valueOf(connectionAnnotation.reconnectAttempts())));
             }
 
             @Override
-            public long reconnectInterval()
-            {
-                return Long.parseLong(envForName(connectionName, "RECONNECT_INTERVAL", String.valueOf(connectionAnnotation.reconnectInterval())));
+            public long reconnectInterval() {
+                return Long.parseLong(envForName(
+                        connectionName,
+                        "RECONNECT_INTERVAL",
+                        String.valueOf(connectionAnnotation.reconnectInterval())));
             }
 
             @Override
-            public String hostnameVerificationAlgorithm()
-            {
-                return envForName(connectionName, "HOSTNAME_VERIFICATION_ALGORITHM", connectionAnnotation.hostnameVerificationAlgorithm());
+            public String hostnameVerificationAlgorithm() {
+                return envForName(
+                        connectionName,
+                        "HOSTNAME_VERIFICATION_ALGORITHM",
+                        connectionAnnotation.hostnameVerificationAlgorithm());
             }
 
             @Override
-            public String[] applicationLayerProtocols()
-            {
+            public String[] applicationLayerProtocols() {
                 String protocolsStr = com.guicedee.client.Environment.getSystemPropertyOrEnvironment(
-                        java.util.List.of("RABBITMQ_" + connectionName.toUpperCase(java.util.Locale.ROOT).replace('-', '_').replace('.', '_') + "_APPLICATION_LAYER_PROTOCOLS",
-                                "RABBITMQ_APPLICATION_LAYER_PROTOCOLS"), ",", connectionAnnotation.applicationLayerProtocols());
+                        java.util.List.of(
+                                "RABBITMQ_"
+                                        + connectionName
+                                                .toUpperCase(java.util.Locale.ROOT)
+                                                .replace('-', '_')
+                                                .replace('.', '_')
+                                        + "_APPLICATION_LAYER_PROTOCOLS",
+                                "RABBITMQ_APPLICATION_LAYER_PROTOCOLS"),
+                        ",",
+                        connectionAnnotation.applicationLayerProtocols());
                 return protocolsStr.isBlank() ? new String[0] : protocolsStr.split(",");
             }
 
             @Override
-            public boolean registerWriteHandler()
-            {
-                return Boolean.parseBoolean(envForName(connectionName, "REGISTER_WRITE_HANDLER", String.valueOf(connectionAnnotation.registerWriteHandler())));
+            public boolean registerWriteHandler() {
+                return Boolean.parseBoolean(envForName(
+                        connectionName,
+                        "REGISTER_WRITE_HANDLER",
+                        String.valueOf(connectionAnnotation.registerWriteHandler())));
             }
 
             @Override
-            public boolean confirmPublishes()
-            {
-                return Boolean.parseBoolean(envForName(connectionName, "CONFIRM_PUBLISHES", String.valueOf(connectionAnnotation.confirmPublishes())));
+            public boolean confirmPublishes() {
+                return Boolean.parseBoolean(envForName(
+                        connectionName, "CONFIRM_PUBLISHES", String.valueOf(connectionAnnotation.confirmPublishes())));
             }
         };
     }
@@ -408,8 +419,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * Registers connection options for a package if not already present.
      */
-    private void registerPackageConnection(String packageName, RabbitConnectionOptions connectionAnnotation)
-    {
+    private void registerPackageConnection(String packageName, RabbitConnectionOptions connectionAnnotation) {
         var connections = packageRabbitMqConnections.computeIfAbsent(packageName, k -> new ArrayList<>());
         // Consumer and publisher discovery both visit the connection; bind and start it only once.
         if (connections.stream().noneMatch(existing -> existing.value().equals(connectionAnnotation.value()))) {
@@ -424,15 +434,13 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * @param clientConnection The connection annotation source.
      * @return All exchange declarations in the package.
      */
-    private List<ClassInfo> getExchanges(List<ClassInfo> classInfos, ClassInfo clientConnection)
-    {
+    private List<ClassInfo> getExchanges(List<ClassInfo> classInfos, ClassInfo clientConnection) {
         var exchanges = classInfos.stream()
                 .filter(info -> info.hasAnnotation(QueueExchange.class))
                 .distinct()
                 .toList();
 
-        if (exchanges.isEmpty())
-        {
+        if (exchanges.isEmpty()) {
             throw new RuntimeException("No @QueueExchange Declared for Package - " + clientConnection.getPackageName());
         }
         return exchanges;
@@ -441,69 +449,59 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * Registers a discovered exchange and processes its consumers or publishers.
      */
-    private void processExchange(ClassInfo exchange, Set<Class<?>> completedConsumers, boolean publishers)
-    {
-        String exchangeName = registerExchange(exchange.getPackageName(),
-                ClassLoading.loadClass(exchange).getAnnotation(QueueExchange.class));
+    private void processExchange(ClassInfo exchange, Set<Class<?>> completedConsumers, boolean publishers) {
+        String exchangeName = registerExchange(
+                exchange.getPackageName(), ClassLoading.loadClass(exchange).getAnnotation(QueueExchange.class));
         var exchangePackageClasses = exchange.getPackageInfo().getClassInfoRecursive();
 
         // Process Consumers
-        if (!publishers)
-            processExchangeConsumers(exchangePackageClasses, exchangeName, completedConsumers);
+        if (!publishers) processExchangeConsumers(exchangePackageClasses, exchangeName, completedConsumers);
 
         // Process Publishers
-        if (publishers)
-            processExchangePublishers(exchangePackageClasses, exchangeName);
+        if (publishers) processExchangePublishers(exchangePackageClasses, exchangeName);
     }
 
     /**
      * Registers exchange metadata and returns its name.
      */
-    private String registerExchange(String packageName, QueueExchange ex)
-    {
+    private String registerExchange(String packageName, QueueExchange ex) {
         String rawExchangeName = ex.value();
-        QueueExchange wrappedExchange = new QueueExchange()
-        {
+        QueueExchange wrappedExchange = new QueueExchange() {
             @Override
-            public Class<? extends Annotation> annotationType()
-            {
+            public Class<? extends Annotation> annotationType() {
                 return QueueExchange.class;
             }
 
             @Override
-            public String value()
-            {
+            public String value() {
                 return envForName(rawExchangeName, "EXCHANGE_NAME", ex.value());
             }
 
             @Override
-            public boolean createDeadLetter()
-            {
-                return Boolean.parseBoolean(envForName(rawExchangeName, "EXCHANGE_CREATE_DEAD_LETTER", String.valueOf(ex.createDeadLetter())));
+            public boolean createDeadLetter() {
+                return Boolean.parseBoolean(envForName(
+                        rawExchangeName, "EXCHANGE_CREATE_DEAD_LETTER", String.valueOf(ex.createDeadLetter())));
             }
 
             @Override
-            public boolean durable()
-            {
-                return Boolean.parseBoolean(envForName(rawExchangeName, "EXCHANGE_DURABLE", String.valueOf(ex.durable())));
+            public boolean durable() {
+                return Boolean.parseBoolean(
+                        envForName(rawExchangeName, "EXCHANGE_DURABLE", String.valueOf(ex.durable())));
             }
 
             @Override
-            public boolean autoDelete()
-            {
-                return Boolean.parseBoolean(envForName(rawExchangeName, "EXCHANGE_AUTO_DELETE", String.valueOf(ex.autoDelete())));
+            public boolean autoDelete() {
+                return Boolean.parseBoolean(
+                        envForName(rawExchangeName, "EXCHANGE_AUTO_DELETE", String.valueOf(ex.autoDelete())));
             }
 
             @Override
-            public ExchangeType exchangeType()
-            {
-                String typeStr = envForName(rawExchangeName, "EXCHANGE_TYPE", ex.exchangeType().name());
-                try
-                {
+            public ExchangeType exchangeType() {
+                String typeStr = envForName(
+                        rawExchangeName, "EXCHANGE_TYPE", ex.exchangeType().name());
+                try {
                     return ExchangeType.valueOf(typeStr);
-                }
-                catch (IllegalArgumentException e)
-                {
+                } catch (IllegalArgumentException e) {
                     return ex.exchangeType();
                 }
             }
@@ -519,15 +517,14 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * Discovers and registers consumer classes within an exchange package.
      */
-    private void processExchangeConsumers(List<ClassInfo> exchangePackageClasses, String exchangeName, Set<Class<?>> completedConsumers)
-    {
+    private void processExchangeConsumers(
+            List<ClassInfo> exchangePackageClasses, String exchangeName, Set<Class<?>> completedConsumers) {
         var queueConsumers = exchangePackageClasses.stream()
                 .filter(info -> info.hasAnnotation(QueueDefinition.class))
                 .distinct()
                 .toList();
 
-        for (ClassInfo consumerClassInfo : queueConsumers)
-        {
+        for (ClassInfo consumerClassInfo : queueConsumers) {
             registerQueueConsumer(ClassLoading.loadClass(consumerClassInfo), exchangeName, completedConsumers);
         }
     }
@@ -536,12 +533,10 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * Registers a queue consumer class and its routing metadata.
      */
     @SuppressWarnings("unchecked")
-    private void registerQueueConsumer(Class<?> type, String exchangeName, Set<Class<?>> completedConsumers)
-    {
+    private void registerQueueConsumer(Class<?> type, String exchangeName, Set<Class<?>> completedConsumers) {
         Class<QueueConsumer> consumerClass = (Class<QueueConsumer>) type;
 
-        if (completedConsumers.contains(consumerClass))
-        {
+        if (completedConsumers.contains(consumerClass)) {
             return;
         }
         completedConsumers.add(consumerClass);
@@ -550,8 +545,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
         QueueDefinition wrappedQueueDefinition = wrapQueueDefinition(queueDefinition);
         String queueName = wrappedQueueDefinition.value();
 
-        if (!queueExchangeNames.containsKey(queueName))
-            queueExchangeNames.put(queueName, exchangeName);
+        if (!queueExchangeNames.containsKey(queueName)) queueExchangeNames.put(queueName, exchangeName);
 
         registerConsumerQueue(queueName, exchangeName, wrappedQueueDefinition, consumerClass);
     }
@@ -559,216 +553,192 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * Discovers and registers queue publishers within an exchange package.
      */
-    private void processExchangePublishers(List<ClassInfo> exchangePackageClasses, String exchangeName)
-    {
+    private void processExchangePublishers(List<ClassInfo> exchangePackageClasses, String exchangeName) {
         exchangePackageClasses.stream()
-                .filter(info -> info.hasDeclaredFieldAnnotation(QueueDefinition.class) ||
-                        info.getFieldInfo().stream()
-                                .anyMatch(a -> a.getTypeSignatureOrTypeDescriptor().toString().equals("com.guicedee.rabbit.QueuePublisher")))
-                .forEach(publisherClassInfo -> registerQueuePublisher(ClassLoading.loadClass(publisherClassInfo), exchangeName));
+                .filter(info -> info.hasDeclaredFieldAnnotation(QueueDefinition.class)
+                        || info.getFieldInfo().stream()
+                                .anyMatch(a -> a.getTypeSignatureOrTypeDescriptor()
+                                        .toString()
+                                        .equals("com.guicedee.rabbit.QueuePublisher")))
+                .forEach(publisherClassInfo ->
+                        registerQueuePublisher(ClassLoading.loadClass(publisherClassInfo), exchangeName));
     }
 
     /**
      * Registers a publisher for a queue based on injected fields or class-level annotations.
      */
-    private void registerQueuePublisher(Class<?> publisherClass, String exchangeName)
-    {
+    private void registerQueuePublisher(Class<?> publisherClass, String exchangeName) {
         var fields = getPublisherField(publisherClass);
-        for (Field field : fields)
-        {
+        for (Field field : fields) {
             String queueName = getQueueNameFromField(field, publisherClass);
-            if (!queuePublisherDefinitions.containsKey(queueName))
-            {
+            if (!queuePublisherDefinitions.containsKey(queueName)) {
                 String publisherExchange = queueExchangeNames.getOrDefault(queueName, exchangeName);
                 var queueDefinition = wrapQueueDefinition(field.getAnnotation(QueueDefinition.class));
                 QueueDefinition wrappedQueueDefinition = null;
-                if (queueDefinition != null && !queueDefinition.exchange().equals("default"))
-                {
+                if (queueDefinition != null && !queueDefinition.exchange().equals("default")) {
                     publisherExchange = queueDefinition.exchange();
                     wrappedQueueDefinition = queueDefinition;
-                } else
-                {
+                } else {
                     publisherExchange = exchangeName;
-                    if (queueDefinition == null)
-                    {
+                    if (queueDefinition == null) {
                         String finalPublisherExchange = publisherExchange;
-                        wrappedQueueDefinition = new QueueDefinition()
-                        {
+                        wrappedQueueDefinition = new QueueDefinition() {
                             @Override
-                            public Class<? extends Annotation> annotationType()
-                            {
+                            public Class<? extends Annotation> annotationType() {
                                 return QueueDefinition.class;
                             }
 
                             @Override
-                            public String value()
-                            {
+                            public String value() {
                                 return envForName(queueName, "QUEUE_NAME", queueName);
                             }
 
                             @Override
-                            public QueueOptions options()
-                            {
+                            public QueueOptions options() {
                                 return new QueueOptionsDefault();
                             }
 
                             @Override
-                            public String exchange()
-                            {
+                            public String exchange() {
                                 return envForName(queueName, "QUEUE_EXCHANGE", finalPublisherExchange);
                             }
                         };
-                    }
-                    else
-                    {
+                    } else {
                         wrappedQueueDefinition = queueDefinition;
                     }
                 }
                 registerPublisherQueue(queueName, publisherExchange, wrappedQueueDefinition, false);
-                log.debug("Found Queue Publisher - {} - {} - {}", queueName, publisherExchange, queueRoutingKeys.get(queueName));
+                log.debug(
+                        "Found Queue Publisher - {} - {} - {}",
+                        queueName,
+                        publisherExchange,
+                        queueRoutingKeys.get(queueName));
             }
         }
     }
 
-    private QueueDefinition wrapQueueDefinition(QueueDefinition queueDefinition)
-    {
-        if (queueDefinition == null)
-            return null;
+    private QueueDefinition wrapQueueDefinition(QueueDefinition queueDefinition) {
+        if (queueDefinition == null) return null;
         String rawQueueName = queueDefinition.value();
-        return new QueueDefinition()
-        {
+        return new QueueDefinition() {
             @Override
-            public Class<? extends Annotation> annotationType()
-            {
+            public Class<? extends Annotation> annotationType() {
                 return QueueDefinition.class;
             }
 
             @Override
-            public String value()
-            {
+            public String value() {
                 return envForName(rawQueueName, "QUEUE_NAME", queueDefinition.value());
             }
 
             @Override
-            public QueueOptions options()
-            {
+            public QueueOptions options() {
                 return wrapQueueOptions(rawQueueName, queueDefinition.options());
             }
 
             @Override
-            public String exchange()
-            {
+            public String exchange() {
                 return envForName(rawQueueName, "QUEUE_EXCHANGE", queueDefinition.exchange());
             }
         };
     }
 
-    private QueueOptions wrapQueueOptions(String queueName, QueueOptions options)
-    {
-        if (options == null)
-            return null;
-        return new QueueOptions()
-        {
+    private QueueOptions wrapQueueOptions(String queueName, QueueOptions options) {
+        if (options == null) return null;
+        return new QueueOptions() {
             @Override
-            public Class<? extends Annotation> annotationType()
-            {
+            public Class<? extends Annotation> annotationType() {
                 return QueueOptions.class;
             }
 
             @Override
-            public int priority()
-            {
+            public int priority() {
                 return Integer.parseInt(envForName(queueName, "QUEUE_PRIORITY", String.valueOf(options.priority())));
             }
 
             @Override
-            public int fetchCount()
-            {
-                return Integer.parseInt(envForName(queueName, "QUEUE_FETCH_COUNT", String.valueOf(options.fetchCount())));
+            public int fetchCount() {
+                return Integer.parseInt(
+                        envForName(queueName, "QUEUE_FETCH_COUNT", String.valueOf(options.fetchCount())));
             }
 
             @Override
-            public boolean durable()
-            {
+            public boolean durable() {
                 return Boolean.parseBoolean(envForName(queueName, "QUEUE_DURABLE", String.valueOf(options.durable())));
             }
 
             @Override
-            public boolean delete()
-            {
+            public boolean delete() {
                 return Boolean.parseBoolean(envForName(queueName, "QUEUE_DELETE", String.valueOf(options.delete())));
             }
 
             @Override
-            public boolean autoAck()
-            {
+            public boolean autoAck() {
                 return Boolean.parseBoolean(envForName(queueName, "QUEUE_AUTO_ACK", String.valueOf(options.autoAck())));
             }
 
             @Override
-            public boolean consumerExclusive()
-            {
-                return Boolean.parseBoolean(envForName(queueName, "QUEUE_CONSUMER_EXCLUSIVE", String.valueOf(options.consumerExclusive())));
+            public boolean consumerExclusive() {
+                return Boolean.parseBoolean(
+                        envForName(queueName, "QUEUE_CONSUMER_EXCLUSIVE", String.valueOf(options.consumerExclusive())));
             }
 
             @Override
-            public boolean singleConsumer()
-            {
-                return Boolean.parseBoolean(envForName(queueName, "QUEUE_SINGLE_CONSUMER", String.valueOf(options.singleConsumer())));
+            public boolean singleConsumer() {
+                return Boolean.parseBoolean(
+                        envForName(queueName, "QUEUE_SINGLE_CONSUMER", String.valueOf(options.singleConsumer())));
             }
 
             @Override
-            public int ttl()
-            {
+            public int ttl() {
                 return Integer.parseInt(envForName(queueName, "QUEUE_TTL", String.valueOf(options.ttl())));
             }
 
             @Override
-            public boolean noLocal()
-            {
+            public boolean noLocal() {
                 return Boolean.parseBoolean(envForName(queueName, "QUEUE_NO_LOCAL", String.valueOf(options.noLocal())));
             }
 
             @Override
-            public boolean keepMostRecent()
-            {
-                return Boolean.parseBoolean(envForName(queueName, "QUEUE_KEEP_MOST_RECENT", String.valueOf(options.keepMostRecent())));
+            public boolean keepMostRecent() {
+                return Boolean.parseBoolean(
+                        envForName(queueName, "QUEUE_KEEP_MOST_RECENT", String.valueOf(options.keepMostRecent())));
             }
 
             @Override
-            public int maxInternalQueueSize()
-            {
-                return Integer.parseInt(envForName(queueName, "QUEUE_MAX_INTERNAL_SIZE", String.valueOf(options.maxInternalQueueSize())));
+            public int maxInternalQueueSize() {
+                return Integer.parseInt(envForName(
+                        queueName, "QUEUE_MAX_INTERNAL_SIZE", String.valueOf(options.maxInternalQueueSize())));
             }
 
             @Override
-            public boolean transacted()
-            {
-                return Boolean.parseBoolean(envForName(queueName, "QUEUE_TRANSACTED", String.valueOf(options.transacted())));
+            public boolean transacted() {
+                return Boolean.parseBoolean(
+                        envForName(queueName, "QUEUE_TRANSACTED", String.valueOf(options.transacted())));
             }
 
             @Override
-            public boolean autobind()
-            {
-                return Boolean.parseBoolean(envForName(queueName, "QUEUE_AUTOBIND", String.valueOf(options.autobind())));
+            public boolean autobind() {
+                return Boolean.parseBoolean(
+                        envForName(queueName, "QUEUE_AUTOBIND", String.valueOf(options.autobind())));
             }
 
             @Override
-            public int consumerCount()
-            {
-                return Integer.parseInt(envForName(queueName, "QUEUE_CONSUMER_COUNT", String.valueOf(options.consumerCount())));
+            public int consumerCount() {
+                return Integer.parseInt(
+                        envForName(queueName, "QUEUE_CONSUMER_COUNT", String.valueOf(options.consumerCount())));
             }
 
             @Override
-            public boolean dedicatedChannel()
-            {
-                return Boolean.parseBoolean(envForName(queueName, "QUEUE_DEDICATED_CHANNEL", String.valueOf(options.dedicatedChannel())));
+            public boolean dedicatedChannel() {
+                return Boolean.parseBoolean(
+                        envForName(queueName, "QUEUE_DEDICATED_CHANNEL", String.valueOf(options.dedicatedChannel())));
             }
 
             @Override
-            public boolean dedicatedConnection()
-            {
-                return Boolean.parseBoolean(envForName(queueName, "QUEUE_DEDICATED_CONNECTION", String.valueOf(options.dedicatedConnection())));
+            public boolean dedicatedConnection() {
+                return Boolean.parseBoolean(envForName(
+                        queueName, "QUEUE_DEDICATED_CONNECTION", String.valueOf(options.dedicatedConnection())));
             }
         };
     }
@@ -778,16 +748,12 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      *
      * @return The queue name, or {@code null} if no annotation is present.
      */
-    private String getQueueNameFromField(Field field, Class<?> publisherClass)
-    {
-        if (field.isAnnotationPresent(Named.class))
-        {
+    private String getQueueNameFromField(Field field, Class<?> publisherClass) {
+        if (field.isAnnotationPresent(Named.class)) {
             return field.getAnnotation(Named.class).value();
-        } else if (field.isAnnotationPresent(com.google.inject.name.Named.class))
-        {
+        } else if (field.isAnnotationPresent(com.google.inject.name.Named.class)) {
             return field.getAnnotation(com.google.inject.name.Named.class).value();
-        } else
-        {
+        } else {
             var queueDefinition = publisherClass.getAnnotation(QueueDefinition.class);
             return queueDefinition != null ? queueDefinition.value() : null;
         }
@@ -796,8 +762,8 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * Registers the consumer metadata and routing key, and ensures publisher metadata exists.
      */
-    private void registerConsumerQueue(String queueName, String exchangeName, QueueDefinition queueDefinition, Class<QueueConsumer> aClass)
-    {
+    private void registerConsumerQueue(
+            String queueName, String exchangeName, QueueDefinition queueDefinition, Class<QueueConsumer> aClass) {
         QueueDefinition wrapped = wrapQueueDefinition(queueDefinition);
         queueConsumerDefinitions.put(queueName, wrapped);
         queueConsumerClass.put(queueName, aClass);
@@ -819,21 +785,18 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * @param queueDefinition The queue definition to register.
      * @param override        Whether to replace existing publisher data.
      */
-    private void registerPublisherQueue(String queueName, String exchangeName, QueueDefinition queueDefinition, boolean override)
-    {
+    private void registerPublisherQueue(
+            String queueName, String exchangeName, QueueDefinition queueDefinition, boolean override) {
         QueueDefinition wrapped = wrapQueueDefinition(queueDefinition);
-        if (!queuePublisherDefinitions.containsKey(queueName) || override)
-        {
+        if (!queuePublisherDefinitions.containsKey(queueName) || override) {
             queuePublisherDefinitions.put(queueName, wrapped);
             queuePublisherKeys.put(queueName, Key.get(QueuePublisher.class, Names.named(queueName)));
         }
-        if (!queueRoutingKeys.containsKey(queueName) || override)
-        {
+        if (!queueRoutingKeys.containsKey(queueName) || override) {
             String routingKey = exchangeName + "_" + wrapped.value();
             queueRoutingKeys.put(queueName, routingKey);
         }
-        if (!queueExchangeNames.containsKey(queueName))
-        {
+        if (!queueExchangeNames.containsKey(queueName)) {
             queueExchangeNames.put(queueName, exchangeName);
         }
     }
@@ -844,8 +807,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * @return Ordering value for the pre-startup hook.
      */
     @Override
-    public Integer sortOrder()
-    {
+    public Integer sortOrder() {
         return Integer.MIN_VALUE + 80;
     }
 
@@ -855,23 +817,22 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * @param clazz The class to inspect.
      * @return A list of matching fields.
      */
-    private List<Field> getPublisherField(Class<?> clazz)
-    {
-        return Arrays.stream(clazz.getDeclaredFields())  // Stream the declared fields
+    private List<Field> getPublisherField(Class<?> clazz) {
+        return Arrays.stream(clazz.getDeclaredFields()) // Stream the declared fields
                 .filter(field -> !isFinal(field) && !isStatic(field)) // Filter out final and static fields
                 .filter(field -> {
                     // Check annotation presence
-                    boolean hasInject = field.isAnnotationPresent(Inject.class) || field.isAnnotationPresent(com.google.inject.Inject.class);
-                    boolean hasNamed = field.isAnnotationPresent(Named.class) || field.isAnnotationPresent(com.google.inject.name.Named.class);
+                    boolean hasInject = field.isAnnotationPresent(Inject.class)
+                            || field.isAnnotationPresent(com.google.inject.Inject.class);
+                    boolean hasNamed = field.isAnnotationPresent(Named.class)
+                            || field.isAnnotationPresent(com.google.inject.name.Named.class);
                     return (hasInject && hasNamed) && (field.getType().equals(QueuePublisher.class));
                 })
                 .map(field -> {
-                    try
-                    {
+                    try {
                         // Attempt to re-fetch the field (if required)
                         return clazz.getDeclaredField(field.getName());
-                    } catch (NoSuchFieldException | IllegalAccessError e)
-                    {
+                    } catch (NoSuchFieldException | IllegalAccessError e) {
                         // Log exception if necessary
                         log.debug("Field {} could not be loaded: {}", field.getName(), e.getMessage());
                         return null; // Null signals skipping this entry
@@ -884,16 +845,14 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * @return {@code true} if the field is final.
      */
-    public static boolean isFinal(Field field)
-    {
+    public static boolean isFinal(Field field) {
         return Modifier.isFinal(field.getModifiers());
     }
 
     /**
      * @return {@code true} if the field is static.
      */
-    public static boolean isStatic(Field field)
-    {
+    public static boolean isStatic(Field field) {
         return Modifier.isStatic(field.getModifiers());
     }
 
@@ -913,11 +872,10 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      * @param defaultValue The annotation default to use if no override is found.
      * @return The resolved value.
      */
-    static String envForName(String name, String property, String defaultValue)
-    {
-        String normalizedName = name.toUpperCase(java.util.Locale.ROOT).replace('-', '_').replace('.', '_');
+    static String envForName(String name, String property, String defaultValue) {
+        String normalizedName =
+                name.toUpperCase(java.util.Locale.ROOT).replace('-', '_').replace('.', '_');
         return com.guicedee.client.Environment.getSystemPropertyOrEnvironment(
                 java.util.List.of("RABBITMQ_" + normalizedName + "_" + property, "RABBITMQ_" + property), defaultValue);
     }
-
 }

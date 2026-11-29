@@ -11,8 +11,7 @@ import java.lang.annotation.Target;
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.TYPE, ElementType.PACKAGE})
-public @interface QueueExchange
-{
+public @interface QueueExchange {
     /**
      * @return The exchange name to declare and bind queues to.
      */
@@ -41,20 +40,17 @@ public @interface QueueExchange
     /**
      * Supported AMQP exchange types.
      */
-    enum ExchangeType
-    {
+    enum ExchangeType {
         Direct,
         Fanout,
         Topic,
-        Headers
-        ;
+        Headers;
 
         /**
          * @return The exchange type name in lower-case as required by the AMQP API.
          */
         @Override
-        public String toString()
-        {
+        public String toString() {
             return name().toLowerCase();
         }
     }
