@@ -1,4 +1,4 @@
-# GuicedEE RabbitMQ
+# Guiced RabbitMQ
 
 [![Build](https://github.com/GuicedEE/GuicedRabbit/actions/workflows/build.yml/badge.svg)](https://github.com/GuicedEE/RabbitMQ/actions/workflows/build.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/guiced.net/rabbitmq)](https://central.sonatype.com/artifact/guiced.net/rabbitmq)
@@ -8,7 +8,7 @@
 ![Guice 7](https://img.shields.io/badge/Guice-7%2B-green)
 ![Vert.X 5](https://img.shields.io/badge/Vert.x-5%2B-green)
 
-**Annotation-driven RabbitMQ** integration for the [GuicedEE](https://github.com/GuicedEE) / Vert.x stack.
+**Annotation-driven RabbitMQ** integration for the [Guiced](https://github.com/GuicedEE) / Vert.x stack.
 Declare connections, exchanges, queues, consumers, and publishers with annotations — everything is discovered at startup via ClassGraph, wired through Guice, and managed by the Vert.x RabbitMQ client.
 
 Built on [Vert.x RabbitMQ Client](https://vertx.io/docs/vertx-rabbitmq-client/java/) · [RabbitMQ Java Client](https://www.rabbitmq.com/java-client.html) · [Google Guice](https://github.com/google/guice) · JPMS module `com.guicedee.rabbit` · Java 25+
@@ -108,7 +108,7 @@ public class OrderService {
 }
 ```
 
-**Step 4** — Bootstrap GuicedEE:
+**Step 4** — Bootstrap Guiced:
 
 ```java
 IGuiceContext.instance().inject();
@@ -451,7 +451,7 @@ flowchart LR
     com_guicedee_rabbit --> io_vertx_rabbitmq["io.vertx.rabbitmq<br/>Vert.x RabbitMQ client"]
     com_guicedee_rabbit --> com_rabbitmq_client["com.rabbitmq.client<br/>AMQP Java client"]
     com_guicedee_rabbit --> com_guicedee_vertx["com.guicedee.vertx<br/>Vert.x lifecycle"]
-    com_guicedee_rabbit --> com_guicedee_client["com.guicedee.client<br/>GuicedEE SPI contracts"]
+    com_guicedee_rabbit --> com_guicedee_client["com.guicedee.client<br/>Guiced SPI contracts"]
     com_guicedee_rabbit --> io_github_classgraph["io.github.classgraph<br/>annotation scanning"]
     com_guicedee_rabbit --> org_apache_commons_lang3["org.apache.commons.lang3<br/>StringUtils"]
 ```
