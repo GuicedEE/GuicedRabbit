@@ -26,7 +26,7 @@ Built on [Vert.x RabbitMQ Client](https://vertx.io/docs/vertx-rabbitmq-client/ja
 <summary>Gradle (Kotlin DSL)</summary>
 
 ```kotlin
-implementation("guiced.net:rabbitmq:2.6.0")
+implementation("guiced.net:rabbitmq:2.7.0-SNAPSHOT")
 ```
 </details>
 

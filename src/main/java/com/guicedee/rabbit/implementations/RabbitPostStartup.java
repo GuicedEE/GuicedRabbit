@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Post-startup initializer that declares exchanges/queues and starts consumers.
@@ -164,7 +165,7 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
     }
 
     @Getter
-    private static final Map<String, Future<?>> queueConsumerFutures = new HashMap<>();
+    private static final Map<String, Future<?>> queueConsumerFutures = new ConcurrentHashMap<>();
 
     /**
      * Creates and binds queues for the target exchange, then starts consumers.
@@ -224,22 +225,39 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
      * @param routingKey     The routing key to bind.
      * @param clazz          The consumer class.
      * @param exchangeName   The exchange name.
-     * @return A future representing queue declaration completion.
+     * @return A future that completes when the queue is bound and its consumers are set up.
      */
     public Future<AMQP.Queue.DeclareOk> createQueue(RabbitMQClient rabbitMQClient, String routingKey, Class<? extends QueueConsumer> clazz, String exchangeName) {
-        return createQueueWithRetries(rabbitMQClient, routingKey, clazz, exchangeName, 0, 2); // Start with attempt 0, max retries 2
-    }
-
-    /**
-     * Declares and binds the queue, starting consumers and retrying on failure.
-     */
-    private Future<AMQP.Queue.DeclareOk> createQueueWithRetries(RabbitMQClient rabbitMQClient, String routingKey, Class<? extends QueueConsumer> clazz, String exchangeName, int attempt, int maxRetries) {
-        Future<AMQP.Queue.DeclareOk> out = null;
         QueueDefinition queueDefinition = clazz.getAnnotation(QueueDefinition.class);
         if (queueDefinition == null) {
             throw new RuntimeException("Queue definition not found for queue class: " + clazz.getName());
         }
+        String queue = queueDefinition.value();
+        return declareQueueWithRetries(rabbitMQClient, queueDefinition, 0, 2)
+                .compose(declared -> rabbitMQClient.queueBind(queue, exchangeName, routingKey, Map.of())
+                        .onFailure(failure -> log.error("Failed to bind queue '{}' to exchange '{}': {}",
+                                queue, exchangeName, failure.getMessage()))
+                        .compose(bound -> {
+                            List<Future<?>> consumers = new ArrayList<>();
+                            for (int i = 0; i < queueDefinition.options().consumerCount(); i++) {
+                                io.vertx.rabbitmq.QueueOptions options = new QueueOptions();
+                                options.setAutoAck(queueDefinition.options().autoAck());
+                                options.setMaxInternalQueueSize(queueDefinition.options().maxInternalQueueSize());
+                                options.setConsumerExclusive(queueDefinition.options().consumerExclusive());
+                                options.setConsumerTag(buildConsumerTag(routingKey, i + 1));
+                                options.setNoLocal(queueDefinition.options().noLocal());
+                                consumers.add(rabbitMQClient.basicConsumer(queue, options).map(consumer -> {
+                                    setupConsumer(rabbitMQClient, consumer, routingKey, queueDefinition, clazz);
+                                    return consumer;
+                                }));
+                            }
+                            return Future.all(consumers).map(declared);
+                        }));
+    }
 
+    private Future<AMQP.Queue.DeclareOk> declareQueueWithRetries(RabbitMQClient rabbitMQClient,
+                                                                 QueueDefinition queueDefinition,
+                                                                 int attempt, int maxRetries) {
         JsonObject queueConfig = new JsonObject();
         if (queueDefinition.options().ttl() != 0) {
             queueConfig.put("x-message-ttl", queueDefinition.options().ttl());
@@ -260,38 +278,9 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
                         queueDefinition.options().consumerExclusive(),
                         queueDefinition.options().delete(),
                         queueConfig)
-                .compose(result -> {
-                    // If queueDeclare succeeds, attempt to bind the queue
-                    log.info("Queue '{}' declared successfully.", queueDefinition.value());
-                    Map<String, Object> arguments = new HashMap<>();
-                    rabbitMQClient.queueBind(queueDefinition.value(), exchangeName, routingKey, arguments)
-                            .onSuccess(bindResult -> log.debug("Queue '{}' bound to exchange '{}' with routing key '{}'.",
-                                    queueDefinition.value(), exchangeName, routingKey))
-                            .onFailure(bindError -> log.error("Failed to bind queue '{}' to exchange '{}': {}",
-                                    queueDefinition.value(), exchangeName, bindError.getMessage()))
-                            .onComplete(bindResult -> {
-                                if (bindResult.succeeded()) {
-                                    for (int i = 0; i < queueDefinition.options().consumerCount(); i++) {
-                                        io.vertx.rabbitmq.QueueOptions qo = new QueueOptions();
-                                        qo.setAutoAck(queueDefinition.options().autoAck());
-                                        qo.setMaxInternalQueueSize(queueDefinition.options().maxInternalQueueSize());
-                                        qo.setConsumerExclusive(queueDefinition.options().consumerExclusive());
-                                        qo.setConsumerTag(buildConsumerTag(routingKey, i + 1));
-                                        qo.setNoLocal(queueDefinition.options().noLocal());
-                                        //qo.setKeepMostRecent(queueDefinition.options().keepMostRecent());
-                                        //qo.setConsumerArguments();
-                                        rabbitMQClient.basicConsumer(queueDefinition.value(), qo)
-                                                .onSuccess(handler -> {
-                                                    setupConsumer(rabbitMQClient, handler, routingKey, queueDefinition, clazz);
-                                                });
-                                    }
-                                }
-                            });
-
-                    return Future.succeededFuture(result);
-                })
+                .onSuccess(declared -> log.info("Queue '{}' declared successfully.", queueDefinition.value()))
                 .recover(declareError -> {
-                    log.warn("Failed to declare or bind queue '{}', attempt {}/{}: {}",
+                    log.warn("Failed to declare queue '{}', attempt {}/{}: {}",
                             queueDefinition.value(), attempt + 1, maxRetries, declareError.getMessage());
 
                     // If max retry attempts reached, fail the Future
@@ -304,7 +293,7 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
                             .onSuccess(deleteResult -> log.debug("Deleted queue '{}' successfully before retry.", queueDefinition.value()))
                             .compose(deleteResult -> {
                                 log.info("Retrying queue declaration for '{}' (retry {}/{})", queueDefinition.value(), attempt + 2, maxRetries);
-                                return createQueueWithRetries(rabbitMQClient, routingKey, clazz, exchangeName, attempt + 1, maxRetries); // Retry with incremented attempt
+                                return declareQueueWithRetries(rabbitMQClient, queueDefinition, attempt + 1, maxRetries);
                             });
                 });
     }

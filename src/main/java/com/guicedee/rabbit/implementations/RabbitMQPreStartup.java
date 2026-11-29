@@ -1,6 +1,7 @@
 package com.guicedee.rabbit.implementations;
 
 import com.guicedee.client.utils.ClassLoading;
+import com.guicedee.client.utils.Discovery;
 
 import com.google.common.base.Strings;
 import com.google.inject.Key;
@@ -20,6 +21,7 @@ import lombok.Getter;
 import lombok.extern.log4j.Log4j2;
 
 import java.lang.annotation.Annotation;
+import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.*;
@@ -141,14 +143,74 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     public List<Future<Boolean>> onStartup()
     {
         return List.of(VertXPreStartup.getVertx().executeBlocking(() -> {
-            ScanResult scanResult = IGuiceContext.instance().getScanResult();
             Set<Class<?>> completedConsumers = new HashSet<>();
 
             // Handle RabbitMQ client connections
-            processClientConnections(scanResult, completedConsumers);
+            if (Discovery.isSpiOnly()) {
+                processRegisteredConnections(completedConsumers);
+            } else {
+                ScanResult scanResult = IGuiceContext.instance().getScanResult();
+                processClientConnections(scanResult, completedConsumers);
+            }
 
             return true;
         }));
+    }
+
+    private void processRegisteredConnections(Set<Class<?>> completedConsumers)
+    {
+        for (Class<?> connection : Discovery.annotatedClasses(RabbitConnectionOptions.class))
+        {
+            if (!connection.getSimpleName().equals("package-info"))
+                registerConnection(connection.getPackageName(), connection, completedConsumers);
+        }
+        for (Package connection : Discovery.registeredPackages())
+        {
+            if (connection.isAnnotationPresent(RabbitConnectionOptions.class))
+                registerConnection(connection.getName(), connection, completedConsumers);
+        }
+    }
+
+    private void registerConnection(String packageName, AnnotatedElement connection, Set<Class<?>> completedConsumers)
+    {
+        registerPackageConnection(packageName, wrapConnectionOptions(connection.getAnnotation(RabbitConnectionOptions.class)));
+        boolean foundExchange = false;
+        for (Class<?> exchange : Discovery.annotatedClasses(QueueExchange.class))
+        {
+            if (!exchange.getSimpleName().equals("package-info") && inPackageTree(exchange.getPackageName(), packageName))
+            {
+                registerExchange(exchange.getPackageName(), exchange, completedConsumers);
+                foundExchange = true;
+            }
+        }
+        for (Package exchange : Discovery.registeredPackages())
+        {
+            if (exchange.isAnnotationPresent(QueueExchange.class) && inPackageTree(exchange.getName(), packageName))
+            {
+                registerExchange(exchange.getName(), exchange, completedConsumers);
+                foundExchange = true;
+            }
+        }
+        if (!foundExchange)
+            throw new IllegalStateException("No @QueueExchange Declared for Package - " + packageName);
+    }
+
+    private void registerExchange(String packageName, AnnotatedElement exchange, Set<Class<?>> completedConsumers)
+    {
+        String name = registerExchange(packageName, exchange.getAnnotation(QueueExchange.class));
+        for (Class<?> type : Discovery.registeredClasses())
+        {
+            if (!inPackageTree(type.getPackageName(), packageName))
+                continue;
+            if (QueueConsumer.class.isAssignableFrom(type) && type.isAnnotationPresent(QueueDefinition.class))
+                registerQueueConsumer(type, name, completedConsumers);
+            registerQueuePublisher(type, name);
+        }
+    }
+
+    private static boolean inPackageTree(String actual, String root)
+    {
+        return actual.equals(root) || actual.startsWith(root + ".");
     }
 
     /**
@@ -381,7 +443,8 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      */
     private void processExchange(ClassInfo exchange, Set<Class<?>> completedConsumers, boolean publishers)
     {
-        String exchangeName = registerExchange(exchange);
+        String exchangeName = registerExchange(exchange.getPackageName(),
+                ClassLoading.loadClass(exchange).getAnnotation(QueueExchange.class));
         var exchangePackageClasses = exchange.getPackageInfo().getClassInfoRecursive();
 
         // Process Consumers
@@ -396,9 +459,8 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * Registers exchange metadata and returns its name.
      */
-    private String registerExchange(ClassInfo exchange)
+    private String registerExchange(String packageName, QueueExchange ex)
     {
-        var ex = ClassLoading.loadClass(exchange).getAnnotation(QueueExchange.class);
         String rawExchangeName = ex.value();
         QueueExchange wrappedExchange = new QueueExchange()
         {
@@ -448,7 +510,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
         };
         String exchangeName = Strings.isNullOrEmpty(wrappedExchange.value()) ? "default" : wrappedExchange.value();
 
-        packageExchanges.put(exchange.getPackageName(), exchangeName);
+        packageExchanges.put(packageName, exchangeName);
         exchangeDefinitions.put(exchangeName, wrappedExchange);
 
         return exchangeName;
@@ -466,16 +528,17 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
 
         for (ClassInfo consumerClassInfo : queueConsumers)
         {
-            registerQueueConsumer(consumerClassInfo, exchangeName, completedConsumers);
+            registerQueueConsumer(ClassLoading.loadClass(consumerClassInfo), exchangeName, completedConsumers);
         }
     }
 
     /**
      * Registers a queue consumer class and its routing metadata.
      */
-    private void registerQueueConsumer(ClassInfo consumerClassInfo, String exchangeName, Set<Class<?>> completedConsumers)
+    @SuppressWarnings("unchecked")
+    private void registerQueueConsumer(Class<?> type, String exchangeName, Set<Class<?>> completedConsumers)
     {
-        Class<QueueConsumer> consumerClass = (Class<QueueConsumer>) ClassLoading.loadClass(consumerClassInfo);
+        Class<QueueConsumer> consumerClass = (Class<QueueConsumer>) type;
 
         if (completedConsumers.contains(consumerClass))
         {
@@ -502,18 +565,18 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
                 .filter(info -> info.hasDeclaredFieldAnnotation(QueueDefinition.class) ||
                         info.getFieldInfo().stream()
                                 .anyMatch(a -> a.getTypeSignatureOrTypeDescriptor().toString().equals("com.guicedee.rabbit.QueuePublisher")))
-                .forEach(publisherClassInfo -> registerQueuePublisher(publisherClassInfo, exchangeName));
+                .forEach(publisherClassInfo -> registerQueuePublisher(ClassLoading.loadClass(publisherClassInfo), exchangeName));
     }
 
     /**
      * Registers a publisher for a queue based on injected fields or class-level annotations.
      */
-    private void registerQueuePublisher(ClassInfo publisherClassInfo, String exchangeName)
+    private void registerQueuePublisher(Class<?> publisherClass, String exchangeName)
     {
-        var fields = getPublisherField(publisherClassInfo);
+        var fields = getPublisherField(publisherClass);
         for (Field field : fields)
         {
-            String queueName = getQueueNameFromField(field, publisherClassInfo);
+            String queueName = getQueueNameFromField(field, publisherClass);
             if (!queuePublisherDefinitions.containsKey(queueName))
             {
                 String publisherExchange = queueExchangeNames.getOrDefault(queueName, exchangeName);
@@ -715,7 +778,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
      *
      * @return The queue name, or {@code null} if no annotation is present.
      */
-    private String getQueueNameFromField(Field field, ClassInfo publisherClassInfo)
+    private String getQueueNameFromField(Field field, Class<?> publisherClass)
     {
         if (field.isAnnotationPresent(Named.class))
         {
@@ -725,7 +788,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
             return field.getAnnotation(com.google.inject.name.Named.class).value();
         } else
         {
-            var queueDefinition = ClassLoading.loadClass(publisherClassInfo).getAnnotation(QueueDefinition.class);
+            var queueDefinition = publisherClass.getAnnotation(QueueDefinition.class);
             return queueDefinition != null ? queueDefinition.value() : null;
         }
     }
@@ -789,13 +852,11 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup>
     /**
      * Finds injectable {@link QueuePublisher} fields that are named and not static/final.
      *
-     * @param aClass The class to inspect.
+     * @param clazz The class to inspect.
      * @return A list of matching fields.
      */
-    private List<Field> getPublisherField(ClassInfo aClass)
+    private List<Field> getPublisherField(Class<?> clazz)
     {
-        // Load the class once to avoid multiple calls
-        Class<?> clazz = ClassLoading.loadClass(aClass);
         return Arrays.stream(clazz.getDeclaredFields())  // Stream the declared fields
                 .filter(field -> !isFinal(field) && !isStatic(field)) // Filter out final and static fields
                 .filter(field -> {
