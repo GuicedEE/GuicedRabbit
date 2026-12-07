@@ -1,4 +1,5 @@
 import com.guicedee.client.services.lifecycle.IGuiceModule;
+import com.guicedee.client.services.lifecycle.IGuicePreDestroy;
 import com.guicedee.client.services.lifecycle.IGuicePostStartup;
 import com.guicedee.client.services.lifecycle.IGuicePreStartup;
 import com.guicedee.rabbit.implementations.*;
@@ -25,6 +26,8 @@ module com.guicedee.rabbit {
             RabbitMQModule;
     provides IGuicePreStartup with
             RabbitMQPreStartup;
+    provides IGuicePreDestroy with
+            RabbitMQPreDestroy;
 
     opens com.guicedee.rabbit to
             com.google.guice,

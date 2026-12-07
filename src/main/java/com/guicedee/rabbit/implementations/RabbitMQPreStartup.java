@@ -128,6 +128,19 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
     @Getter
     private static final Map<String, String> queueRoutingKeys = new HashMap<>();
 
+    static void clearDiscovery() {
+        packageRabbitMqConnections.clear();
+        exchangeDefinitions.clear();
+        queueConsumerDefinitions.clear();
+        queueConsumerClass.clear();
+        queueConsumerKeys.clear();
+        queuePublisherDefinitions.clear();
+        queuePublisherKeys.clear();
+        packageExchanges.clear();
+        queueExchangeNames.clear();
+        queueRoutingKeys.clear();
+    }
+
     /**
      * Scans for RabbitMQ annotations and registers connection and queue metadata.
      *

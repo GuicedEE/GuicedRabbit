@@ -36,6 +36,8 @@ public class RabbitMQModule extends AbstractModule implements IGuiceModule<Rabbi
     @Getter
     private static final Map<String, RabbitMQClient> exchangeClients = new HashMap<>();
 
+    static final Set<RabbitMQClient> ownedClients = Collections.newSetFromMap(new IdentityHashMap<>());
+
     /**
      * Binds RabbitMQ clients, consumers, and publishers discovered at pre-startup.
      */
@@ -45,11 +47,11 @@ public class RabbitMQModule extends AbstractModule implements IGuiceModule<Rabbi
         RabbitMQPreStartup.getPackageRabbitMqConnections().forEach((packageName, connections) -> {
             for (RabbitConnectionOptions connectionOption : connections) {
                 var options = toOptions(connectionOption);
-                boolean confirmPublishSet = connectionOption.confirmPublishes();
                 if (!"5672".equalsIgnoreCase(Environment.getProperty("RABBIT_MQ_PORT", "5672"))) {
                     options.setPort(Integer.parseInt(Environment.getProperty("RABBIT_MQ_PORT", "5672")));
                 }
                 var client = RabbitMQClient.create(VertXPreStartup.getVertx(), options);
+                ownedClients.add(client);
 
                 packageClients.put(packageName, client);
                 packageConnectionFutures.put(packageName, client.start());

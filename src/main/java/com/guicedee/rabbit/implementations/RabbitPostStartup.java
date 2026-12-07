@@ -40,84 +40,65 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
     @Inject
     private Vertx vertx;
 
-    /**
-     * Runs after startup to declare exchanges/queues and start consumers.
-     *
-     * @return Futures that complete once post-load work is scheduled.
-     */
     @Override
     public List<Uni<Boolean>> postLoad() {
-        return List.of(Uni.createFrom().item(() -> {
+        return List.of(Uni.createFrom().completionStage(() -> {
+            var registrations = new ArrayList<Future<?>>();
             RabbitMQPreStartup.getPackageRabbitMqConnections().forEach((packageName, connections) -> {
-                for (RabbitConnectionOptions connectionOption : connections) {
-                    var client = RabbitMQModule.getPackageClients().get(packageName);
-                    boolean confirmPublishSet = connectionOption.confirmPublishes();
-                    RabbitMQPreStartup.getPackageExchanges().keySet().stream()
-                            .filter(a -> a.startsWith(packageName))
-                            .forEach(exchangePackage -> {
-                                var exchangeName =
-                                        RabbitMQPreStartup.getPackageExchanges().get(exchangePackage);
-                                if (!RabbitMQModule.getExchangeClients().containsKey(exchangeName))
-                                    RabbitMQModule.getExchangeClients().put(exchangeName, client);
-
-                                var exchangeNameProperties = RabbitMQPreStartup.getExchangeDefinitions()
-                                        .get(exchangeName);
-                                processExchangeRegistration(
-                                        packageName,
-                                        connectionOption,
-                                        exchangeName,
-                                        confirmPublishSet,
-                                        client,
-                                        exchangeNameProperties);
-                            });
-                }
+                var client = RabbitMQModule.getPackageClients().get(packageName);
+                var connection = connections.getLast();
+                RabbitMQPreStartup.getPackageExchanges().forEach((exchangePackage, exchangeName) -> {
+                    if (exchangePackage.equals(packageName) || exchangePackage.startsWith(packageName + ".")) {
+                        RabbitMQModule.getExchangeClients().putIfAbsent(exchangeName, client);
+                        registrations.add(registerExchange(packageName, connection, exchangeName, client));
+                    }
+                });
             });
-            return true;
+            return Future.join(registrations).map(true).toCompletionStage();
         }));
     }
 
-    private static final Map<String, Future<?>> exchangeFutures = new HashMap<>();
-
-    /**
-     * Ensures the exchange exists, enables confirms if configured, and triggers queue creation.
-     */
-    private void processExchangeRegistration(
-            String packageName,
-            RabbitConnectionOptions connectionOption,
-            String exchangeName,
-            boolean confirmPublishSet,
-            RabbitMQClient client,
-            QueueExchange exchangeNameProperties) {
-        RabbitMQModule.getPackageConnectionFutures().get(packageName).onComplete(ar -> {
-            if (ar.succeeded()) {
-                if (confirmPublishSet) {
-                    client.confirmSelect().onComplete((result, error) -> {
-                        if (error != null) {
-                            log.error(
-                                    "Cannot set connection publishes watch - {} - {}",
-                                    connectionOption.value(),
-                                    error.getMessage());
-                        } else {
-                            log.info("Connection {} has confirm publishes enabled", connectionOption.value());
+    private Future<Void> registerExchange(String packageName, RabbitConnectionOptions connection,
+                                          String exchangeName, RabbitMQClient client) {
+        var exchange = RabbitMQPreStartup.getExchangeDefinitions().get(exchangeName);
+        var queueRegistrations = queueConsumerFutures;
+        var queues = RabbitMQPreStartup.getQueueExchangeNames().entrySet().stream()
+                .filter(entry -> entry.getValue().equals(exchangeName))
+                .map(Map.Entry::getKey)
+                .filter(RabbitMQPreStartup.getQueueConsumerDefinitions()::containsKey)
+                .map(name -> new QueueRegistration(name,
+                        RabbitMQPreStartup.getQueueRoutingKeys().get(name),
+                        RabbitMQPreStartup.getQueueConsumerDefinitions().get(name),
+                        RabbitMQPreStartup.getQueueConsumerClass().get(name)))
+                .toList();
+        var ready = RabbitMQModule.getPackageConnectionFutures().get(packageName);
+        if (connection.confirmPublishes()) {
+            ready = ready.compose(ignored -> client.confirmSelect());
+        }
+        return ready.compose(ignored -> declareExchangeWithRetry(client, exchangeName,
+                        exchange.exchangeType().toString(), exchange.durable(), exchange.autoDelete(),
+                        exchange.createDeadLetter()))
+                .compose(ignored -> {
+                    if (queueConsumerFutures != queueRegistrations) {
+                        return Future.failedFuture("RabbitMQ lifecycle is stopping");
+                    }
+                    var consumers = new ArrayList<Future<?>>();
+                    for (var queue : queues) {
+                        var targetExchange = queue.definition().exchange();
+                        if (targetExchange.isEmpty() || targetExchange.equals("default")) {
+                            targetExchange = exchangeName;
                         }
-                    });
-                }
-                exchangeFutures.put(
-                        exchangeName,
-                        declareExchangeWithRetry(
-                                client,
-                                exchangeName,
-                                exchangeNameProperties.exchangeType().toString(),
-                                exchangeNameProperties.durable(),
-                                exchangeNameProperties.autoDelete(),
-                                exchangeNameProperties.createDeadLetter()));
-                exchangeFutures.get(exchangeName).onComplete(ar2 -> {
-                    // when exchange exists create consumer
-                    processExchangeConsumerQueues(client, exchangeName);
+                        var starting = createQueue(client, queue.routingKey(), queue.consumerClass(),
+                                targetExchange, queue.definition());
+                        queueRegistrations.put(queue.name(), starting);
+                        consumers.add(starting);
+                    }
+                    return Future.join(consumers).mapEmpty();
                 });
-            }
-        });
     }
+
+    private record QueueRegistration(String name, String routingKey, QueueDefinition definition,
+                                     Class<? extends QueueConsumer> consumerClass) {}
 
     /**
      * Declares the exchange with optional dead-letter exchange creation and retries on failure.
@@ -191,78 +172,12 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
     }
 
     @Getter
-    private static final Map<String, Future<?>> queueConsumerFutures = new ConcurrentHashMap<>();
+    private static volatile Map<String, Future<?>> queueConsumerFutures = new ConcurrentHashMap<>();
 
-    /**
-     * Creates and binds queues for the target exchange, then starts consumers.
-     */
-    private void processExchangeConsumerQueues(RabbitMQClient client, String targetExchangeName) {
-        // Filter keys that map to the targetExchangeName
-        List<String> matchingKeys = RabbitMQPreStartup.getQueueExchangeNames().entrySet().stream()
-                .filter(entry -> entry.getValue().equals(targetExchangeName)) // Match value to targetExchangeName
-                .map(Map.Entry::getKey) // Extract the keys
-                .toList();
-
-        List<Future<Boolean>> out = new ArrayList<>();
-        // Process each matching key
-        for (String queueName : matchingKeys) {
-            out.add(VertXPreStartup.getVertx()
-                    .executeBlocking(
-                            () -> {
-                                com.guicedee.client.scopes.CallScoper callScoper = null;
-                                boolean started = false;
-                                try {
-                                    callScoper = IGuiceContext.get(com.guicedee.client.scopes.CallScoper.class);
-                                    if (!callScoper.isStartedScope()) {
-                                        callScoper.enter();
-                                        started = true;
-                                    }
-                                    com.guicedee.client.scopes.CallScopeProperties props =
-                                            IGuiceContext.get(com.guicedee.client.scopes.CallScopeProperties.class);
-                                    if (props.getSource() == null
-                                            || props.getSource()
-                                                    == com.guicedee.client.scopes.CallScopeSource.Unknown) {
-                                        props.setSource(com.guicedee.client.scopes.CallScopeSource.Startup);
-                                    }
-                                    log.debug(
-                                            "Processing queueName '{}' mapped to exchange '{}'",
-                                            queueName,
-                                            targetExchangeName);
-                                    QueueDefinition queueDefinition = null;
-                                    if (RabbitMQPreStartup.getQueueConsumerDefinitions()
-                                            .containsKey(queueName)) {
-                                        queueDefinition = RabbitMQPreStartup.getQueueConsumerDefinitions()
-                                                .get(queueName);
-                                    }
-                                    if (queueDefinition != null) {
-                                        String routingKey = RabbitMQPreStartup.getQueueRoutingKeys()
-                                                .get(queueName);
-                                        String queueExchangeName =
-                                                queueDefinition.exchange().isEmpty()
-                                                                || queueDefinition
-                                                                        .exchange()
-                                                                        .equals("default")
-                                                        ? targetExchangeName
-                                                        : queueDefinition.exchange();
-                                        Class<? extends QueueConsumer> consumerClass =
-                                                RabbitMQPreStartup.getQueueConsumerClass()
-                                                        .get(queueName);
-                                        queueConsumerFutures.put(
-                                                queueName,
-                                                createQueue(client, routingKey, consumerClass, queueExchangeName));
-                                    }
-                                    return true;
-                                } finally {
-                                    if (started && callScoper != null) {
-                                        callScoper.exit();
-                                    }
-                                }
-                            },
-                            false));
-        }
-        Future.all(out).onComplete(ar -> {
-            log.debug("All queue consumers for exchange '{}' have been created.", targetExchangeName);
-        });
+    static void clearQueues() {
+        var previous = queueConsumerFutures;
+        queueConsumerFutures = new ConcurrentHashMap<>();
+        previous.clear();
     }
 
     /**
@@ -283,6 +198,12 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
         if (queueDefinition == null) {
             throw new RuntimeException("Queue definition not found for queue class: " + clazz.getName());
         }
+        return createQueue(rabbitMQClient, routingKey, clazz, exchangeName, queueDefinition);
+    }
+
+    private Future<AMQP.Queue.DeclareOk> createQueue(
+            RabbitMQClient rabbitMQClient, String routingKey, Class<? extends QueueConsumer> clazz,
+            String exchangeName, QueueDefinition queueDefinition) {
         String queue = queueDefinition.value();
         return declareQueueWithRetries(rabbitMQClient, queueDefinition, 0, 2)
                 .compose(declared -> rabbitMQClient

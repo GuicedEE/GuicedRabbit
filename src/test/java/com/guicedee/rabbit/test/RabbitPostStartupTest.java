@@ -1,4 +1,4 @@
-package com.guicedee.rabbit.implementations;
+package com.guicedee.rabbit.test;
 
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.rabbit.QueuePublisher;
