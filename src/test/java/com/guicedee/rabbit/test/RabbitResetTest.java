@@ -48,6 +48,12 @@ public class RabbitResetTest {
             try (var observer = observerFactory.newConnection(); var channel = observer.createChannel()) {
                 var context = IGuiceContext.instance();
                 Map<String, String> properties = new HashMap<>();
+                // Caller-owned consumer on the observer connection: Guice must never touch it.
+                var callerReceived = new LinkedBlockingQueue<String>();
+                channel.queueDeclare("caller-queue", false, true, true, null);
+                channel.basicConsume("caller-queue", true, (tag, delivery) ->
+                        callerReceived.offer(new String(delivery.getBody(), java.nio.charset.StandardCharsets.UTF_8)),
+                        tag -> {});
                 try {
                     set(properties, "GUICEDEE_DISCOVERY_MODE", "spi");
                     set(properties, ENABLED, "true");
@@ -80,6 +86,11 @@ public class RabbitResetTest {
                     context.destroy();
                     assertEquals(0, channel.queueDeclarePassive("reset-b").getConsumerCount());
                     assertClean();
+                    assertTrue(observer.isOpen(), "The caller-owned connection must survive both resets");
+                    assertEquals(1, channel.queueDeclarePassive("caller-queue").getConsumerCount());
+                    channel.basicPublish("", "caller-queue", null, "caller-after".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    assertEquals("caller-after", callerReceived.poll(15, TimeUnit.SECONDS));
+                    assertNull(callerReceived.poll(500, TimeUnit.MILLISECONDS));
 
                     System.setProperty(PASSWORD, "invalid-fixture-password");
                     context.inject();
