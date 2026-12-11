@@ -5,6 +5,9 @@ import com.guicedee.client.utils.Discovery;
 
 import com.google.common.base.Strings;
 import com.google.inject.Key;
+import com.google.inject.gee.InjectorAnnotationsProvider;
+import com.google.inject.gee.NamedAnnotationProvider;
+import com.google.inject.name.Named;
 import com.google.inject.name.Names;
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.client.services.lifecycle.IGuicePreStartup;
@@ -15,8 +18,6 @@ import io.github.classgraph.ClassInfo;
 import io.github.classgraph.ClassInfoList;
 import io.github.classgraph.ScanResult;
 import io.vertx.core.Future;
-import com.google.inject.Inject;
-import jakarta.inject.Named;
 import lombok.Getter;
 import lombok.extern.log4j.Log4j2;
 
@@ -25,7 +26,6 @@ import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * Pre-startup scanner that discovers RabbitMQ annotations and registers
@@ -581,9 +581,11 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
      * Registers a publisher for a queue based on injected fields or class-level annotations.
      */
     private void registerQueuePublisher(Class<?> publisherClass, String exchangeName) {
-        var fields = getPublisherField(publisherClass);
-        for (Field field : fields) {
-            String queueName = getQueueNameFromField(field, publisherClass);
+        for (Field field : publisherClass.getDeclaredFields()) {
+            if (!isPublisherInjectionPoint(field)) continue;
+            Named name = publisherName(field);
+            if (name == null) continue;
+            String queueName = name.value();
             if (!queuePublisherDefinitions.containsKey(queueName)) {
                 String publisherExchange = queueExchangeNames.getOrDefault(queueName, exchangeName);
                 var queueDefinition = wrapQueueDefinition(field.getAnnotation(QueueDefinition.class));
@@ -757,22 +759,6 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
     }
 
     /**
-     * Resolves the queue name for a publisher field.
-     *
-     * @return The queue name, or {@code null} if no annotation is present.
-     */
-    private String getQueueNameFromField(Field field, Class<?> publisherClass) {
-        if (field.isAnnotationPresent(Named.class)) {
-            return field.getAnnotation(Named.class).value();
-        } else if (field.isAnnotationPresent(com.google.inject.name.Named.class)) {
-            return field.getAnnotation(com.google.inject.name.Named.class).value();
-        } else {
-            var queueDefinition = publisherClass.getAnnotation(QueueDefinition.class);
-            return queueDefinition != null ? queueDefinition.value() : null;
-        }
-    }
-
-    /**
      * Registers the consumer metadata and routing key, and ensures publisher metadata exists.
      */
     private void registerConsumerQueue(
@@ -824,35 +810,23 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
         return Integer.MIN_VALUE + 80;
     }
 
-    /**
-     * Finds injectable {@link QueuePublisher} fields that are named and not static/final.
-     *
-     * @param clazz The class to inspect.
-     * @return A list of matching fields.
-     */
-    private List<Field> getPublisherField(Class<?> clazz) {
-        return Arrays.stream(clazz.getDeclaredFields()) // Stream the declared fields
-                .filter(field -> !isFinal(field) && !isStatic(field)) // Filter out final and static fields
-                .filter(field -> {
-                    // Check annotation presence
-                    boolean hasInject = field.isAnnotationPresent(Inject.class)
-                            || field.isAnnotationPresent(com.google.inject.Inject.class);
-                    boolean hasNamed = field.isAnnotationPresent(Named.class)
-                            || field.isAnnotationPresent(com.google.inject.name.Named.class);
-                    return (hasInject && hasNamed) && (field.getType().equals(QueuePublisher.class));
-                })
-                .map(field -> {
-                    try {
-                        // Attempt to re-fetch the field (if required)
-                        return clazz.getDeclaredField(field.getName());
-                    } catch (NoSuchFieldException | IllegalAccessError e) {
-                        // Log exception if necessary
-                        log.debug("Field {} could not be loaded: {}", field.getName(), e.getMessage());
-                        return null; // Null signals skipping this entry
-                    }
-                })
-                .filter(Objects::nonNull) // Remove null entries due to exceptions
-                .collect(Collectors.toList()); // Collect to the list
+    private static boolean isPublisherInjectionPoint(Field field) {
+        return field.getType() == QueuePublisher.class && !isFinal(field) && !isStatic(field)
+                && Arrays.stream(field.getAnnotations()).map(Annotation::annotationType)
+                        .anyMatch(InjectorAnnotationsProvider::checkAllInjectorAnnotations);
+    }
+
+    private static Named publisherName(Field field) {
+        Named guiceName = field.getAnnotation(Named.class);
+        if (guiceName != null) return guiceName;
+
+        for (NamedAnnotationProvider provider : ServiceLoader.load(NamedAnnotationProvider.class)) {
+            for (Annotation annotation : field.getAnnotations()) {
+                Named name = provider.getNamedAnnotation(annotation);
+                if (name != null) return name;
+            }
+        }
+        return null;
     }
 
     /**

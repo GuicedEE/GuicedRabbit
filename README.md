@@ -254,7 +254,9 @@ Nested within `@QueueDefinition` to configure queue behavior:
 
 ## 📤 Publishing
 
-Inject a `QueuePublisher` by queue name:
+Use Guice's `com.google.inject.name.Named` to inject a `QueuePublisher` by queue name.
+With the Guiced CDI bridge enabled, Jakarta Inject's `jakarta.inject.Named` resolves
+the same publisher bindings.
 
 ```java
 @Inject

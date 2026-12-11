@@ -2,7 +2,6 @@ module com.guicedee.rabbit.test {
     requires com.guicedee.rabbit;
     requires com.guicedee.guicedinjection;
     requires com.rabbitmq.client;
-    requires jakarta.inject;
     requires org.junit.jupiter.api;
     requires org.testcontainers;
 

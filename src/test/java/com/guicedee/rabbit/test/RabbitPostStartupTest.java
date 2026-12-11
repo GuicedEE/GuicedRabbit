@@ -3,7 +3,7 @@ package com.guicedee.rabbit.test;
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.rabbit.QueuePublisher;
 import com.google.inject.Inject;
-import jakarta.inject.Named;
+import com.google.inject.name.Named;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.RabbitMQContainer;
 import org.testcontainers.utility.DockerImageName;

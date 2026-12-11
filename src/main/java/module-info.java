@@ -8,6 +8,7 @@ module com.guicedee.rabbit {
     requires com.guicedee.jsonrepresentation;
 
     uses com.guicedee.rabbit.implementations.def.OnQueueExchangeDeclared;
+    uses com.google.inject.gee.NamedAnnotationProvider;
 
     exports com.guicedee.rabbit;
     exports com.guicedee.rabbit.implementations.def;
