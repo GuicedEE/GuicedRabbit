@@ -6,6 +6,7 @@ module com.guicedee.rabbit.test {
     requires org.testcontainers;
 
     opens com.guicedee.rabbit.test to com.google.guice, org.junit.platform.commons;
+    opens com.guicedee.rabbit.regression to org.junit.platform.commons;
 
     provides com.guicedee.client.services.IGuiceDiscovery with
             com.guicedee.rabbit.test.RabbitResetTest.Index;

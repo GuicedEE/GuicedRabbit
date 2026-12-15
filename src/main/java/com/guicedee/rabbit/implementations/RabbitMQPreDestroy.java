@@ -3,6 +3,7 @@ package com.guicedee.rabbit.implementations;
 import com.guicedee.client.services.lifecycle.IGuicePreDestroy;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
+import io.vertx.rabbitmq.RabbitMQClient;
 
 import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
@@ -17,13 +18,7 @@ public final class RabbitMQPreDestroy implements IGuicePreDestroy<RabbitMQPreDes
         var closing = new ArrayList<Future<?>>();
         RabbitPostStartup.clearQueues();
         try {
-            for (var client : RabbitMQModule.ownedClients) {
-                try {
-                    closing.add(client.stop());
-                } catch (RuntimeException failure) {
-                    closing.add(Future.failedFuture(failure));
-                }
-            }
+            RabbitMQModule.ownedClients.forEach(client -> closing.add(stopClient(client)));
             Future.join(closing).toCompletionStage().toCompletableFuture().get(30, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -36,6 +31,14 @@ public final class RabbitMQPreDestroy implements IGuicePreDestroy<RabbitMQPreDes
             RabbitMQModule.getPackageConnectionFutures().clear();
             RabbitMQModule.getExchangeClients().clear();
             RabbitMQPreStartup.clearDiscovery();
+        }
+    }
+
+    private static Future<Void> stopClient(RabbitMQClient client) {
+        try {
+            return client.stop();
+        } catch (RuntimeException failure) {
+            return Future.failedFuture(failure);
         }
     }
 

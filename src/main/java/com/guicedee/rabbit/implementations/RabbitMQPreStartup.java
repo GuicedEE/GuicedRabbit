@@ -33,6 +33,8 @@ import java.util.*;
  */
 @Log4j2
 public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> {
+    private static final String ENVIRONMENT_PREFIX = "RABBITMQ_";
+
     /**
      * Root package declarations per connection
      */
@@ -58,15 +60,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
      * @return Matching queue definitions keyed by queue name.
      */
     public static Map<String, QueueDefinition> getQueueConsumerDefinitions(String packageName) {
-        Map<String, QueueDefinition> packageLimitedQueueDefinitions = new HashMap<>();
-        queueExchangeNames.forEach((queueName, exchangeName) -> {
-            packageExchanges.forEach((pack, exchangeNam) -> {
-                if (exchangeName.equals(exchangeNam)) {
-                    packageLimitedQueueDefinitions.put(queueName, queueConsumerDefinitions.get(queueName));
-                }
-            });
-        });
-        return packageLimitedQueueDefinitions;
+        return queueDefinitionsForPackage(packageName, queueConsumerDefinitions);
     }
 
     /**
@@ -93,14 +87,23 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
      * @return Matching queue definitions keyed by queue name.
      */
     public static Map<String, QueueDefinition> getQueuePublisherDefinitions(String packageName) {
+        return queueDefinitionsForPackage(packageName, queuePublisherDefinitions);
+    }
+
+    private static Map<String, QueueDefinition> queueDefinitionsForPackage(
+            String packageName, Map<String, QueueDefinition> definitions) {
         Map<String, QueueDefinition> packageLimitedQueueDefinitions = new HashMap<>();
-        queueExchangeNames.forEach((queueName, exchangeName) -> {
-            packageExchanges.forEach((pack, exchangeNam) -> {
-                if (pack.equals(packageName) && exchangeName.equals(exchangeNam)) {
-                    packageLimitedQueueDefinitions.put(queueName, queuePublisherDefinitions.get(queueName));
+        String packageExchange = packageExchanges.get(packageName);
+        if (packageExchange != null) {
+            queueExchangeNames.forEach((queueName, exchangeName) -> {
+                if (packageExchange.equals(exchangeName)) {
+                    var definition = definitions.get(queueName);
+                    if (definition != null) {
+                        packageLimitedQueueDefinitions.put(queueName, definition);
+                    }
                 }
             });
-        });
+        }
         return packageLimitedQueueDefinitions;
     }
 
@@ -165,7 +168,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
 
     private void processRegisteredConnections(Set<Class<?>> completedConsumers) {
         for (Class<?> connection : Discovery.annotatedClasses(RabbitConnectionOptions.class)) {
-            if (!connection.getSimpleName().equals("package-info"))
+            if (!isPackageDescriptor(connection))
                 registerConnection(connection.getPackageName(), connection, completedConsumers);
         }
         for (Package connection : Discovery.registeredPackages()) {
@@ -179,7 +182,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
                 packageName, wrapConnectionOptions(connection.getAnnotation(RabbitConnectionOptions.class)));
         boolean foundExchange = false;
         for (Class<?> exchange : Discovery.annotatedClasses(QueueExchange.class)) {
-            if (!exchange.getSimpleName().equals("package-info")
+            if (!isPackageDescriptor(exchange)
                     && inPackageTree(exchange.getPackageName(), packageName)) {
                 registerExchange(exchange.getPackageName(), exchange, completedConsumers);
                 foundExchange = true;
@@ -198,10 +201,14 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
         String name = registerExchange(packageName, exchange.getAnnotation(QueueExchange.class));
         for (Class<?> type : Discovery.registeredClasses()) {
             if (!inPackageTree(type.getPackageName(), packageName)) continue;
-            if (QueueConsumer.class.isAssignableFrom(type) && type.isAnnotationPresent(QueueDefinition.class))
-                registerQueueConsumer(type, name, completedConsumers);
+            registerQueueConsumer(type, name, completedConsumers);
             registerQueuePublisher(type, name);
         }
+    }
+
+    private static boolean isPackageDescriptor(Class<?> type) {
+        // SPI providers can register the compiler-generated descriptor itself as a class.
+        return type.getName().endsWith(".package-info");
     }
 
     private static boolean inPackageTree(String actual, String root) {
@@ -266,14 +273,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
             @Override
             public String[] addresses() {
                 String addrStr = com.guicedee.client.Environment.getSystemPropertyOrEnvironment(
-                        java.util.List.of(
-                                "RABBITMQ_"
-                                        + connectionName
-                                                .toUpperCase(java.util.Locale.ROOT)
-                                                .replace('-', '_')
-                                                .replace('.', '_')
-                                        + "_ADDRESSES",
-                                "RABBITMQ_ADDRESSES"),
+                        environmentKeys(connectionName, "ADDRESSES"),
                         ",",
                         connectionAnnotation.addresses());
                 return addrStr.isBlank() ? new String[0] : addrStr.split(",");
@@ -400,14 +400,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
             @Override
             public String[] applicationLayerProtocols() {
                 String protocolsStr = com.guicedee.client.Environment.getSystemPropertyOrEnvironment(
-                        java.util.List.of(
-                                "RABBITMQ_"
-                                        + connectionName
-                                                .toUpperCase(java.util.Locale.ROOT)
-                                                .replace('-', '_')
-                                                .replace('.', '_')
-                                        + "_APPLICATION_LAYER_PROTOCOLS",
-                                "RABBITMQ_APPLICATION_LAYER_PROTOCOLS"),
+                        environmentKeys(connectionName, "APPLICATION_LAYER_PROTOCOLS"),
                         ",",
                         connectionAnnotation.applicationLayerProtocols());
                 return protocolsStr.isBlank() ? new String[0] : protocolsStr.split(",");
@@ -454,7 +447,7 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
                 .toList();
 
         if (exchanges.isEmpty()) {
-            throw new RuntimeException("No @QueueExchange Declared for Package - " + clientConnection.getPackageName());
+            throw new IllegalStateException("No @QueueExchange Declared for Package - " + clientConnection.getPackageName());
         }
         return exchanges;
     }
@@ -545,22 +538,15 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
     /**
      * Registers a queue consumer class and its routing metadata.
      */
-    @SuppressWarnings("unchecked")
     private void registerQueueConsumer(Class<?> type, String exchangeName, Set<Class<?>> completedConsumers) {
-        Class<QueueConsumer> consumerClass = (Class<QueueConsumer>) type;
-
-        if (completedConsumers.contains(consumerClass)) {
+        var queueDefinition = type.getAnnotation(QueueDefinition.class);
+        if (queueDefinition == null || !QueueConsumer.class.isAssignableFrom(type) || !completedConsumers.add(type)) {
             return;
         }
-        completedConsumers.add(consumerClass);
 
-        var queueDefinition = consumerClass.getAnnotation(QueueDefinition.class);
         QueueDefinition wrappedQueueDefinition = wrapQueueDefinition(queueDefinition);
         String queueName = wrappedQueueDefinition.value();
-
-        if (!queueExchangeNames.containsKey(queueName)) queueExchangeNames.put(queueName, exchangeName);
-
-        registerConsumerQueue(queueName, exchangeName, wrappedQueueDefinition, consumerClass);
+        registerConsumerQueue(queueName, exchangeName, wrappedQueueDefinition, type.asSubclass(QueueConsumer.class));
     }
 
     /**
@@ -582,58 +568,50 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
      */
     private void registerQueuePublisher(Class<?> publisherClass, String exchangeName) {
         for (Field field : publisherClass.getDeclaredFields()) {
-            if (!isPublisherInjectionPoint(field)) continue;
-            Named name = publisherName(field);
-            if (name == null) continue;
+            Named name = isPublisherInjectionPoint(field) ? publisherName(field) : null;
+            if (name == null || queuePublisherDefinitions.containsKey(name.value())) continue;
             String queueName = name.value();
-            if (!queuePublisherDefinitions.containsKey(queueName)) {
-                String publisherExchange = queueExchangeNames.getOrDefault(queueName, exchangeName);
-                var queueDefinition = wrapQueueDefinition(field.getAnnotation(QueueDefinition.class));
-                QueueDefinition wrappedQueueDefinition = null;
-                if (queueDefinition != null && !queueDefinition.exchange().equals("default")) {
-                    publisherExchange = queueDefinition.exchange();
-                    wrappedQueueDefinition = queueDefinition;
-                } else {
-                    publisherExchange = exchangeName;
-                    if (queueDefinition == null) {
-                        String finalPublisherExchange = publisherExchange;
-                        wrappedQueueDefinition = new QueueDefinition() {
-                            @Override
-                            public Class<? extends Annotation> annotationType() {
-                                return QueueDefinition.class;
-                            }
-
-                            @Override
-                            public String value() {
-                                return envForName(queueName, "QUEUE_NAME", queueName);
-                            }
-
-                            @Override
-                            public QueueOptions options() {
-                                return new QueueOptionsDefault();
-                            }
-
-                            @Override
-                            public String exchange() {
-                                return envForName(queueName, "QUEUE_EXCHANGE", finalPublisherExchange);
-                            }
-                        };
-                    } else {
-                        wrappedQueueDefinition = queueDefinition;
-                    }
+            var queueDefinition = field.getAnnotation(QueueDefinition.class);
+            String publisherExchange = exchangeName;
+            if (queueDefinition == null) {
+                queueDefinition = defaultPublisherDefinition(queueName, exchangeName);
+            } else {
+                queueDefinition = wrapQueueDefinition(queueDefinition);
+                String configuredExchange = queueDefinition.exchange();
+                if (!"default".equals(configuredExchange)) {
+                    publisherExchange = configuredExchange;
                 }
-                registerPublisherQueue(queueName, publisherExchange, wrappedQueueDefinition, false);
-                log.debug(
-                        "Found Queue Publisher - {} - {} - {}",
-                        queueName,
-                        publisherExchange,
-                        queueRoutingKeys.get(queueName));
             }
+            registerPublisherQueue(queueName, publisherExchange, queueDefinition, false);
+            log.debug("Found Queue Publisher - {} - {} - {}", queueName, publisherExchange, queueRoutingKeys.get(queueName));
         }
     }
 
+    private QueueDefinition defaultPublisherDefinition(String queueName, String exchangeName) {
+        return new QueueDefinition() {
+            @Override
+            public Class<? extends Annotation> annotationType() {
+                return QueueDefinition.class;
+            }
+
+            @Override
+            public String value() {
+                return envForName(queueName, "QUEUE_NAME", queueName);
+            }
+
+            @Override
+            public QueueOptions options() {
+                return new QueueOptionsDefault();
+            }
+
+            @Override
+            public String exchange() {
+                return envForName(queueName, "QUEUE_EXCHANGE", exchangeName);
+            }
+        };
+    }
+
     private QueueDefinition wrapQueueDefinition(QueueDefinition queueDefinition) {
-        if (queueDefinition == null) return null;
         String rawQueueName = queueDefinition.value();
         return new QueueDefinition() {
             @Override
@@ -762,11 +740,12 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
      * Registers the consumer metadata and routing key, and ensures publisher metadata exists.
      */
     private void registerConsumerQueue(
-            String queueName, String exchangeName, QueueDefinition queueDefinition, Class<QueueConsumer> aClass) {
+            String queueName, String exchangeName, QueueDefinition queueDefinition,
+            Class<? extends QueueConsumer> consumerClass) {
         QueueDefinition wrapped = wrapQueueDefinition(queueDefinition);
         queueConsumerDefinitions.put(queueName, wrapped);
-        queueConsumerClass.put(queueName, aClass);
-        queueConsumerKeys.put(queueName, Key.get(aClass, Names.named(queueName)));
+        queueConsumerClass.put(queueName, consumerClass);
+        queueConsumerKeys.put(queueName, Key.get(consumerClass, Names.named(queueName)));
 
         String routingKey = exchangeName + "_" + wrapped.value();
         queueRoutingKeys.put(queueName, routingKey);
@@ -787,17 +766,17 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
     private void registerPublisherQueue(
             String queueName, String exchangeName, QueueDefinition queueDefinition, boolean override) {
         QueueDefinition wrapped = wrapQueueDefinition(queueDefinition);
-        if (!queuePublisherDefinitions.containsKey(queueName) || override) {
+        if (override) {
             queuePublisherDefinitions.put(queueName, wrapped);
             queuePublisherKeys.put(queueName, Key.get(QueuePublisher.class, Names.named(queueName)));
+            queueRoutingKeys.put(queueName, exchangeName + "_" + wrapped.value());
+        } else {
+            if (queuePublisherDefinitions.putIfAbsent(queueName, wrapped) == null) {
+                queuePublisherKeys.put(queueName, Key.get(QueuePublisher.class, Names.named(queueName)));
+            }
+            queueRoutingKeys.computeIfAbsent(queueName, name -> exchangeName + "_" + wrapped.value());
         }
-        if (!queueRoutingKeys.containsKey(queueName) || override) {
-            String routingKey = exchangeName + "_" + wrapped.value();
-            queueRoutingKeys.put(queueName, routingKey);
-        }
-        if (!queueExchangeNames.containsKey(queueName)) {
-            queueExchangeNames.put(queueName, exchangeName);
-        }
+        queueExchangeNames.putIfAbsent(queueName, exchangeName);
     }
 
     /**
@@ -860,9 +839,12 @@ public class RabbitMQPreStartup implements IGuicePreStartup<RabbitMQPreStartup> 
      * @return The resolved value.
      */
     static String envForName(String name, String property, String defaultValue) {
-        String normalizedName =
-                name.toUpperCase(java.util.Locale.ROOT).replace('-', '_').replace('.', '_');
         return com.guicedee.client.Environment.getSystemPropertyOrEnvironment(
-                java.util.List.of("RABBITMQ_" + normalizedName + "_" + property, "RABBITMQ_" + property), defaultValue);
+                environmentKeys(name, property), defaultValue);
+    }
+
+    private static List<String> environmentKeys(String name, String property) {
+        String normalizedName = name.toUpperCase(Locale.ROOT).replace('-', '_').replace('.', '_');
+        return List.of(ENVIRONMENT_PREFIX + normalizedName + "_" + property, ENVIRONMENT_PREFIX + property);
     }
 }

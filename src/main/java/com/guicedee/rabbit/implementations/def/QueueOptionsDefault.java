@@ -24,6 +24,26 @@ public class QueueOptionsDefault implements QueueOptions {
     private boolean transacted = true;
     private boolean autobind = true;
 
+    public void setAutoAck(boolean autoAck) {
+        this.autoAck = autoAck;
+    }
+
+    public void setMaxInternalQueueSize(int maxInternalQueueSize) {
+        this.maxInternalQueueSize = maxInternalQueueSize;
+    }
+
+    public void setKeepMostRecent(boolean keepMostRecent) {
+        this.keepMostRecent = keepMostRecent;
+    }
+
+    public void setTransacted(boolean transacted) {
+        this.transacted = transacted;
+    }
+
+    public void setAutobind(boolean autobind) {
+        this.autobind = autobind;
+    }
+
     /**
      * @return Max priority value for the queue.
      */

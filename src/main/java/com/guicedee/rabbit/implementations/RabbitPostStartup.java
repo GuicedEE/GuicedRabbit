@@ -1,6 +1,5 @@
 package com.guicedee.rabbit.implementations;
 
-import com.google.inject.Inject;
 import com.google.inject.Key;
 import com.google.inject.name.Names;
 import com.guicedee.client.scopes.CallScoper;
@@ -16,29 +15,29 @@ import com.guicedee.vertx.spi.VertXPreStartup;
 import com.rabbitmq.client.AMQP;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.Future;
+import io.vertx.core.Verticle;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
 import io.vertx.rabbitmq.QueueOptions;
 import io.vertx.rabbitmq.RabbitMQClient;
 import io.vertx.rabbitmq.RabbitMQConsumer;
 import io.vertx.rabbitmq.RabbitMQMessage;
-import lombok.Getter;
 import lombok.extern.log4j.Log4j2;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Post-startup initializer that declares exchanges/queues and starts consumers.
  */
 @Log4j2
 public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
-
-    @Inject
-    private Vertx vertx;
+    private static final AtomicReference<ConcurrentMap<String, Future<?>>> QUEUE_CONSUMER_FUTURES =
+            new AtomicReference<>(new ConcurrentHashMap<>());
 
     @Override
     public List<Uni<Boolean>> postLoad() {
@@ -61,7 +60,7 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
     private Future<Void> registerExchange(String packageName, RabbitConnectionOptions connection,
                                           String exchangeName, RabbitMQClient client) {
         var exchange = RabbitMQPreStartup.getExchangeDefinitions().get(exchangeName);
-        var queueRegistrations = queueConsumerFutures;
+        var queueRegistrations = QUEUE_CONSUMER_FUTURES.get();
         var queues = RabbitMQPreStartup.getQueueExchangeNames().entrySet().stream()
                 .filter(entry -> entry.getValue().equals(exchangeName))
                 .map(Map.Entry::getKey)
@@ -79,7 +78,7 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
                         exchange.exchangeType().toString(), exchange.durable(), exchange.autoDelete(),
                         exchange.createDeadLetter()))
                 .compose(ignored -> {
-                    if (queueConsumerFutures != queueRegistrations) {
+                    if (QUEUE_CONSUMER_FUTURES.get() != queueRegistrations) {
                         return Future.failedFuture("RabbitMQ lifecycle is stopping");
                     }
                     var consumers = new ArrayList<Future<?>>();
@@ -141,43 +140,17 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
                                 return client.exchangeDeclare(exchangeName, exchangeType, durable, autoDelete);
                             })
                             .onSuccess(v -> log.info("Exchange '{}' re-declared successfully.", exchangeName))
-                            .onFailure(redeclareError -> {
-                                log.error(
-                                        "Failed to re-declare exchange '{}': {}",
-                                        exchangeName,
-                                        redeclareError.getMessage());
-                            });
+                            .onFailure(redeclareError -> log.error(
+                                    "Failed to re-declare exchange '{}': {}", exchangeName, redeclareError.getMessage()));
                 });
     }
 
-    /**
-     * Declares a dead-letter queue bound to the provided dead-letter exchange.
-     */
-    private Future<AMQP.Queue.DeclareOk> declareDeadLetterQueue(
-            RabbitMQClient client, String dlxExchangeName, String queueName, boolean durable) {
-        Map<String, Object> queueArguments = new HashMap<>();
-        queueArguments.put("x-dead-letter-exchange", dlxExchangeName); // Bind queue to the DLX
-        // queueArguments.put("x-message-ttl", 60000); // Optional: TTL example (1 minute)
-        // queueArguments.put("x-max-length", 10000); // Optional: Limit max queue size (10,000 messages)
-
-        String dlxQueueName = queueName + ".DLX"; // Name of the queue bound to the DLX
-        return client.queueDeclare(dlxQueueName, durable, false, false, new JsonObject(queueArguments))
-                .onComplete(
-                        v -> log.info(
-                                "Queue '{}' for Dead Letter Exchange '{}' declared successfully.",
-                                dlxQueueName,
-                                dlxExchangeName),
-                        queueError -> log.error(
-                                "Failed to declare Dead Letter Queue '{}': {}", dlxQueueName, queueError.getMessage()));
+    public static Map<String, Future<?>> getQueueConsumerFutures() {
+        return QUEUE_CONSUMER_FUTURES.get();
     }
 
-    @Getter
-    private static volatile Map<String, Future<?>> queueConsumerFutures = new ConcurrentHashMap<>();
-
     static void clearQueues() {
-        var previous = queueConsumerFutures;
-        queueConsumerFutures = new ConcurrentHashMap<>();
-        previous.clear();
+        QUEUE_CONSUMER_FUTURES.getAndSet(new ConcurrentHashMap<>()).clear();
     }
 
     /**
@@ -196,7 +169,7 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
             String exchangeName) {
         QueueDefinition queueDefinition = clazz.getAnnotation(QueueDefinition.class);
         if (queueDefinition == null) {
-            throw new RuntimeException("Queue definition not found for queue class: " + clazz.getName());
+            throw new IllegalArgumentException("Queue definition not found for queue class: " + clazz.getName());
         }
         return createQueue(rabbitMQClient, routingKey, clazz, exchangeName, queueDefinition);
     }
@@ -213,26 +186,25 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
                                 queue,
                                 exchangeName,
                                 failure.getMessage()))
-                        .compose(bound -> {
-                            List<Future<?>> consumers = new ArrayList<>();
-                            for (int i = 0; i < queueDefinition.options().consumerCount(); i++) {
-                                io.vertx.rabbitmq.QueueOptions options = new QueueOptions();
-                                options.setAutoAck(queueDefinition.options().autoAck());
-                                options.setMaxInternalQueueSize(
-                                        queueDefinition.options().maxInternalQueueSize());
-                                options.setConsumerExclusive(
-                                        queueDefinition.options().consumerExclusive());
-                                options.setConsumerTag(buildConsumerTag(routingKey, i + 1));
-                                options.setNoLocal(queueDefinition.options().noLocal());
-                                consumers.add(rabbitMQClient
-                                        .basicConsumer(queue, options)
-                                        .map(consumer -> {
-                                            setupConsumer(rabbitMQClient, consumer, routingKey, queueDefinition, clazz);
-                                            return consumer;
-                                        }));
-                            }
-                            return Future.all(consumers).map(declared);
-                        }));
+                        .compose(bound -> startConsumers(rabbitMQClient, routingKey, clazz, queueDefinition))
+                        .map(declared));
+    }
+
+    private Future<Void> startConsumers(RabbitMQClient client, String routingKey, Class<? extends QueueConsumer> clazz,
+                                        QueueDefinition definition) {
+        var queueOptions = definition.options();
+        List<Future<?>> consumers = new ArrayList<>();
+        for (int index = 0; index < queueOptions.consumerCount(); index++) {
+            var options = new QueueOptions();
+            options.setAutoAck(queueOptions.autoAck());
+            options.setMaxInternalQueueSize(queueOptions.maxInternalQueueSize());
+            options.setConsumerExclusive(queueOptions.consumerExclusive());
+            options.setConsumerTag(buildConsumerTag(routingKey, index + 1));
+            options.setNoLocal(queueOptions.noLocal());
+            consumers.add(client.basicConsumer(definition.value(), options)
+                    .map(consumer -> setupConsumer(client, consumer, definition, clazz)));
+        }
+        return Future.all(consumers).mapEmpty();
     }
 
     private Future<AMQP.Queue.DeclareOk> declareQueueWithRetries(
@@ -301,21 +273,19 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
     /**
      * Configures the RabbitMQ consumer and dispatches to transacted or standard flow.
      */
-    private void setupConsumer(
+    private RabbitMQConsumer setupConsumer(
             RabbitMQClient client,
             RabbitMQConsumer consumer,
-            String routingKey,
             QueueDefinition queueDefinition,
             Class<? extends QueueConsumer> clazz) {
         log.debug("RabbitMQ consumer for queue '{}' setting up.", queueDefinition.value());
-        // consumer.setQueueName(queueDefinition.value());
         consumer.fetch(queueDefinition.options().fetchCount());
-        // Handle transacted vs. non-transacted consumers
         if (queueDefinition.options().transacted()) {
             setupTransactedConsumer(client, consumer, queueDefinition, clazz);
         } else {
             setupStandardConsumer(client, consumer, queueDefinition, clazz);
         }
+        return consumer;
     }
 
     /**
@@ -337,15 +307,7 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
             RabbitMQMessage message,
             QueueDefinition queueDefinition,
             Class<? extends QueueConsumer> clazz) {
-        var verticleOptional = VertXPreStartup.getAssociatedVerticle(clazz);
-        Vertx vertx = null;
-        if (verticleOptional.isEmpty()) {
-            vertx = VertXPreStartup.getVertx();
-        } else {
-            vertx = verticleOptional.get().getVertx();
-        }
-
-        vertx.executeBlocking(
+        consumerVertx(clazz).executeBlocking(
                 () -> {
                     CallScoper scopedRunner = null;
                     try {
@@ -397,14 +359,7 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
             RabbitMQMessage message,
             QueueDefinition queueDefinition,
             Class<? extends QueueConsumer> clazz) {
-        var verticleOptional = VertXPreStartup.getAssociatedVerticle(clazz);
-        Vertx vertx = null;
-        if (verticleOptional.isEmpty()) {
-            vertx = VertXPreStartup.getVertx();
-        } else {
-            vertx = verticleOptional.get().getVertx();
-        }
-        vertx.executeBlocking(
+        consumerVertx(clazz).executeBlocking(
                 () -> {
                     CallScoper scopedRunner = null;
                     try {
@@ -436,6 +391,12 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
                 queueDefinition.options().singleConsumer());
     }
 
+    private Vertx consumerVertx(Class<? extends QueueConsumer> consumerType) {
+        return VertXPreStartup.getAssociatedVerticle(consumerType)
+                .map(Verticle::getVertx)
+                .orElseGet(VertXPreStartup::getVertx);
+    }
+
     /**
      * Acknowledges a delivered message.
      */
@@ -461,20 +422,6 @@ public class RabbitPostStartup implements IGuicePostStartup<RabbitPostStartup> {
             }
         });
     }
-
-    /*
-        public static io.vertx.rabbitmq.QueueOptions toOptions(QueueOptions options)
-        {
-            io.vertx.rabbitmq.QueueOptions opt = new io.vertx.rabbitmq.QueueOptions();
-
-            opt.setAutoAck(options.autoAck());
-            opt.setConsumerExclusive(options.consumerExclusive());
-            opt.setNoLocal(options.noLocal());
-            opt.setKeepMostRecent(options.keepMostRecent());
-
-            return opt;
-        }
-    */
 
     /**
      * Ensures this post-startup step runs late in the lifecycle.

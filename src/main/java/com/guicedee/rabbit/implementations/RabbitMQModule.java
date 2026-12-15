@@ -6,9 +6,9 @@ import com.google.inject.Key;
 import com.google.inject.Singleton;
 import com.google.inject.name.Names;
 import com.guicedee.client.Environment;
-import com.guicedee.client.IGuiceContext;
 import com.guicedee.client.services.lifecycle.IGuiceModule;
 import com.guicedee.rabbit.QueueConsumer;
+import com.guicedee.rabbit.QueueDefinition;
 import com.guicedee.rabbit.QueuePublisher;
 import com.guicedee.rabbit.RabbitConnectionOptions;
 import com.guicedee.vertx.spi.VertXPreStartup;
@@ -19,7 +19,6 @@ import lombok.Getter;
 import lombok.extern.log4j.Log4j2;
 
 import java.util.*;
-;
 
 /**
  * Guice module that binds RabbitMQ clients, publishers, and consumers based on
@@ -43,105 +42,73 @@ public class RabbitMQModule extends AbstractModule implements IGuiceModule<Rabbi
      */
     @Override
     protected void configure() {
+        var connectionsByPackage = RabbitMQPreStartup.getPackageRabbitMqConnections();
+        connectionsByPackage.forEach(this::bindConnections);
+        RabbitMQPreStartup.getQueueConsumerDefinitions().forEach((queueName, definition) ->
+                bindConsumer(RabbitMQPreStartup.getQueueConsumerClass().get(queueName), definition.value()));
+
         Set<String> completedPublishers = new HashSet<>();
-        RabbitMQPreStartup.getPackageRabbitMqConnections().forEach((packageName, connections) -> {
-            for (RabbitConnectionOptions connectionOption : connections) {
-                var options = toOptions(connectionOption);
-                if (!"5672".equalsIgnoreCase(Environment.getProperty("RABBIT_MQ_PORT", "5672"))) {
-                    options.setPort(Integer.parseInt(Environment.getProperty("RABBIT_MQ_PORT", "5672")));
-                }
-                var client = RabbitMQClient.create(VertXPreStartup.getVertx(), options);
-                ownedClients.add(client);
-
-                packageClients.put(packageName, client);
-                packageConnectionFutures.put(packageName, client.start());
-                bind(Key.get(RabbitMQClient.class, Names.named(connectionOption.value())))
-                        .toInstance(client);
-
-                RabbitMQPreStartup.getPackageExchanges().keySet().stream()
-                        .filter(a -> a.startsWith(packageName))
-                        .forEach(exchangePackage -> {
-                            var exchangeName =
-                                    RabbitMQPreStartup.getPackageExchanges().get(exchangePackage);
-                            if (!exchangeClients.containsKey(exchangeName)) exchangeClients.put(exchangeName, client);
-                        });
+        connectionsByPackage.forEach((packageName, connections) -> {
+            if (!connections.isEmpty()) {
+                bindPublishers(RabbitMQPreStartup.getQueuePublisherDefinitions(packageName), packageClients.get(packageName),
+                        connections.getFirst().confirmPublishes(), completedPublishers);
             }
         });
+        var packages = connectionsByPackage.entrySet().iterator();
+        if (packages.hasNext()) {
+            var fallback = packages.next();
+            bindPublishers(RabbitMQPreStartup.getQueuePublisherDefinitions(), packageClients.get(fallback.getKey()),
+                    fallback.getValue().getFirst().confirmPublishes(), completedPublishers);
+        }
+    }
 
-        RabbitMQPreStartup.getQueueConsumerDefinitions().forEach((queueName, queueConsumerDefinition) -> {
-            Class clazz = RabbitMQPreStartup.getQueueConsumerClass().get(queueName);
-            var clazzy = RabbitMQPreStartup.getQueueConsumerClass().get(queueName);
-            bind(clazz).in(Singleton.class);
-            bind(Key.get(clazz, Names.named(queueConsumerDefinition.value()))).to(clazz);
-            bind(Key.get(QueueConsumer.class, Names.named(queueConsumerDefinition.value())))
-                    .to(clazz);
-            // .toProvider(()->
-            // IGuiceContext.get(Key.get(clazzy,Names.named(queueConsumerDefinition.value())))).in(Singleton.class);
-        });
-
-        RabbitMQPreStartup.getPackageRabbitMqConnections().forEach((packageName, connections) -> {
-            for (RabbitConnectionOptions connectionOption : connections) {
-                var client = packageClients.get(packageName);
-                boolean confirmPublishSet = connectionOption.confirmPublishes();
-
-                RabbitMQPreStartup.getQueuePublisherDefinitions(packageName)
-                        .forEach((queueName, queuePublisherDefinition) -> {
-                            if (!completedPublishers.contains(queuePublisherDefinition.value())) {
-                                completedPublishers.add(queuePublisherDefinition.value());
-                                bind(Key.get(QueuePublisher.class, Names.named(queuePublisherDefinition.value())))
-                                        .toProvider(() -> {
-                                            String exchangeName = RabbitMQPreStartup.getQueueExchangeNames()
-                                                    .get(queueName);
-                                            if (Strings.isNullOrEmpty(exchangeName)) {
-                                                log.error(
-                                                        "Queue {} has no exchange defined. Cannot publish to it.",
-                                                        queueName);
-                                                return null;
-                                            }
-                                            String routingKey = exchangeName + "_" + queuePublisherDefinition.value();
-                                            QueuePublisher qp = new QueuePublisher(
-                                                    client,
-                                                    confirmPublishSet,
-                                                    queuePublisherDefinition,
-                                                    exchangeName,
-                                                    routingKey);
-                                            return qp;
-                                        })
-                                        .in(Singleton.class);
-                            }
-                        });
+    private void bindConnections(String packageName, List<RabbitConnectionOptions> connections) {
+        for (var connection : connections) {
+            var options = toOptions(connection);
+            var port = Environment.getProperty("RABBIT_MQ_PORT", "5672");
+            if (!"5672".equals(port)) {
+                options.setPort(Integer.parseInt(port));
             }
-        });
-        // then the remaining to the first connection found
-        for (Map.Entry<String, List<RabbitConnectionOptions>> entry :
-                RabbitMQPreStartup.getPackageRabbitMqConnections().entrySet()) {
-            String packageName = entry.getKey();
-            List<RabbitConnectionOptions> connections = entry.getValue();
-            RabbitConnectionOptions connectionOption = connections.get(0);
-            var client = packageClients.get(packageName);
-            boolean confirmPublishSet = connectionOption.confirmPublishes();
+            var client = RabbitMQClient.create(VertXPreStartup.getVertx(), options);
+            ownedClients.add(client);
+            packageClients.put(packageName, client);
+            packageConnectionFutures.put(packageName, client.start());
+            bind(Key.get(RabbitMQClient.class, Names.named(connection.value()))).toInstance(client);
 
-            RabbitMQPreStartup.getQueuePublisherDefinitions().forEach((queueName, queuePublisherDefinition) -> {
-                if (!completedPublishers.contains(queuePublisherDefinition.value())) {
-                    completedPublishers.add(queuePublisherDefinition.value());
-                    bind(Key.get(QueuePublisher.class, Names.named(queuePublisherDefinition.value())))
-                            .toProvider(() -> {
-                                String exchangeName = RabbitMQPreStartup.getQueueExchangeNames()
-                                        .get(queueName);
-                                if (Strings.isNullOrEmpty(exchangeName)) {
-                                    log.error("Queue {} has no exchange defined. Cannot publish to it.", queueName);
-                                    return null;
-                                }
-                                String routingKey = exchangeName + "_" + queuePublisherDefinition.value();
-                                QueuePublisher qp = new QueuePublisher(
-                                        client, confirmPublishSet, queuePublisherDefinition, exchangeName, routingKey);
-                                return qp;
-                            })
-                            .in(Singleton.class);
+            RabbitMQPreStartup.getPackageExchanges().forEach((exchangePackage, exchangeName) -> {
+                if (exchangePackage.startsWith(packageName)) {
+                    exchangeClients.putIfAbsent(exchangeName, client);
                 }
             });
-            break;
         }
+    }
+
+    private <T extends QueueConsumer> void bindConsumer(Class<T> consumer, String name) {
+        bind(consumer).in(Singleton.class);
+        bind(Key.get(consumer, Names.named(name))).to(consumer);
+        bind(Key.get(QueueConsumer.class, Names.named(name))).to(consumer);
+    }
+
+    private void bindPublishers(Map<String, QueueDefinition> definitions, RabbitMQClient client,
+                                boolean confirmPublishes, Set<String> completedPublishers) {
+        definitions.forEach((queueName, definition) -> {
+            if (completedPublishers.add(definition.value())) {
+                bind(Key.get(QueuePublisher.class, Names.named(definition.value())))
+                        .toProvider(() -> createPublisher(queueName, definition, client, confirmPublishes))
+                        .in(Singleton.class);
+            }
+        });
+    }
+
+    private QueuePublisher createPublisher(String queueName, QueueDefinition definition, RabbitMQClient client,
+                                           boolean confirmPublishes) {
+        String exchangeName = RabbitMQPreStartup.getQueueExchangeNames().get(queueName);
+        if (Strings.isNullOrEmpty(exchangeName)) {
+            log.error("Queue {} has no exchange defined. Cannot publish to it.", queueName);
+            return null;
+        }
+        String routingKey = exchangeName + "_" + definition.value();
+        return new QueuePublisher(client, confirmPublishes, definition, exchangeName, routingKey);
     }
 
     /**

@@ -2,6 +2,7 @@ package com.guicedee.rabbit;
 
 import tools.jackson.databind.annotation.JsonSerialize;
 import com.rabbitmq.client.AMQP;
+import io.vertx.core.Future;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.rabbitmq.RabbitMQClient;
 import lombok.EqualsAndHashCode;
@@ -69,24 +70,9 @@ public class QueuePublisher {
         }
         Buffer message = Buffer.buffer(body);
 
-        if (confirmPublish) {
-            log.trace("Message publishing to queue {} - {} / {}", routingKey, exchangeName, body);
-            client.basicPublish(exchangeName, routingKey, message).onComplete(pubResult -> {
-                if (pubResult.succeeded()) {
-                    // Check the message got confirmed by the broker.
-                    client.waitForConfirms().onComplete(waitResult -> {
-                        if (waitResult.succeeded())
-                            log.trace("Message published to queue {} - {}", routingKey, exchangeName);
-                        else waitResult.cause().printStackTrace();
-                    });
-                } else {
-                    pubResult.cause().printStackTrace();
-                }
-            });
-        } else
-            client.basicPublish(exchangeName, routingKey, message)
-                    .onSuccess(v -> log.trace("Message published to queue {} - {}", routingKey, exchangeName))
-                    .onFailure(
-                            t -> log.error("Failed to publish message to queue {} - {}", routingKey, exchangeName, t));
+        var publish = client.basicPublish(exchangeName, routingKey, message);
+        Future<?> delivery = confirmPublish ? publish.compose(ignored -> client.waitForConfirms()) : publish;
+        delivery.onSuccess(ignored -> log.trace("Message published to queue {} - {}", routingKey, exchangeName))
+                .onFailure(error -> log.error("RabbitMQ delivery failed for queue {} - {}", routingKey, exchangeName, error));
     }
 }
