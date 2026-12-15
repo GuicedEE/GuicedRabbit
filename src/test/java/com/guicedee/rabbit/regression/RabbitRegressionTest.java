@@ -12,8 +12,10 @@ import com.guicedee.rabbit.implementations.RabbitMQPreStartup;
 import com.guicedee.rabbit.implementations.RabbitPostStartup;
 import com.guicedee.rabbit.implementations.def.QueueOptionsDefault;
 import com.guicedee.rabbit.test.RabbitResetTest;
+import com.rabbitmq.client.AMQP;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
+import io.vertx.core.json.JsonObject;
 import io.vertx.rabbitmq.RabbitMQClient;
 import io.vertx.rabbitmq.RabbitMQConsumer;
 import io.vertx.rabbitmq.RabbitMQMessage;
@@ -30,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -131,6 +134,172 @@ class RabbitRegressionTest {
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> startup.createQueue(null, ROUTING_KEY, QueueConsumer.class, EXCHANGE));
         assertTrue(failure.getMessage().contains(QueueConsumer.class.getName()));
+    }
+
+    @Test
+    void queueDeclarationRetriesOnceThenBindsWithTheRequestedBrokerArguments() {
+        var calls = new ArrayList<String>();
+        var declaration = proxy(AMQP.Queue.DeclareOk.class, (instance, method, arguments) -> {
+            throw new AssertionError("Unexpected declaration call: " + method.getName());
+        });
+        RabbitMQClient client = proxy(RabbitMQClient.class, (instance, method, arguments) -> {
+            calls.add(method.getName());
+            return switch (method.getName()) {
+                case "queueDeclare" -> {
+                    assertEquals(List.of("configured-queue", true, true, true, new JsonObject()
+                                    .put("x-message-ttl", 5000).put("x-single-active-consumer", true)
+                                    .put("x-max-priority", 7)),
+                            List.of(arguments));
+                    yield calls.size() == 1 ? Future.failedFuture("queue argument mismatch")
+                            : Future.succeededFuture(declaration);
+                }
+                case "queueDelete" -> {
+                    assertEquals(List.of("configured-queue"), List.of(arguments));
+                    yield Future.succeededFuture();
+                }
+                case "queueBind" -> {
+                    assertEquals(List.of("configured-queue", EXCHANGE, ROUTING_KEY, Map.of()), List.of(arguments));
+                    yield Future.succeededFuture();
+                }
+                default -> throw new AssertionError(method.getName());
+            };
+        });
+
+        var creation = new RabbitPostStartup().createQueue(client, ROUTING_KEY, ConfiguredConsumer.class, EXCHANGE);
+
+        assertTrue(creation.succeeded());
+        assertSame(declaration, creation.result());
+        assertEquals(List.of("queueDeclare", "queueDelete", "queueDeclare", "queueBind"), calls);
+    }
+
+    @Test
+    void aSecondDeclarationFailureStopsQueueStartup() {
+        var calls = new ArrayList<String>();
+        var secondFailure = new IllegalStateException("queue declaration still failing");
+        RabbitMQClient client = proxy(RabbitMQClient.class, (instance, method, arguments) -> {
+            calls.add(method.getName());
+            return switch (method.getName()) {
+                case "queueDeclare" -> calls.size() == 1 ? Future.failedFuture("first declaration failed")
+                        : Future.failedFuture(secondFailure);
+                case "queueDelete" -> Future.succeededFuture();
+                default -> throw new AssertionError(method.getName());
+            };
+        });
+
+        var creation = new RabbitPostStartup().createQueue(client, ROUTING_KEY, Consumer.class, EXCHANGE);
+
+        assertTrue(creation.failed());
+        assertSame(secondFailure, creation.cause());
+        assertEquals(List.of("queueDeclare", "queueDelete", "queueDeclare"), calls);
+    }
+
+    @Test
+    void aFailedBindPreventsConsumersFromStarting() {
+        var calls = new ArrayList<String>();
+        var bindFailure = new IllegalStateException("queue binding failed");
+        RabbitMQClient client = proxy(RabbitMQClient.class, (instance, method, arguments) -> {
+            calls.add(method.getName());
+            return switch (method.getName()) {
+                case "queueDeclare" -> Future.succeededFuture();
+                case "queueBind" -> Future.failedFuture(bindFailure);
+                default -> throw new AssertionError(method.getName());
+            };
+        });
+
+        var creation = new RabbitPostStartup().createQueue(client, ROUTING_KEY, Consumer.class, EXCHANGE);
+
+        assertTrue(creation.failed());
+        assertSame(bindFailure, creation.cause());
+        assertEquals(List.of("queueDeclare", "queueBind"), calls);
+    }
+
+    @Test
+    void confirmsPublishingAndDeclaresDeadLetterExchangeBeforeStartingQueues() {
+        var calls = new ArrayList<String>();
+        Promise<Void> ready = Promise.promise();
+        RabbitMQClient client = proxy(RabbitMQClient.class, (instance, method, arguments) -> {
+            calls.add(method.getName());
+            return switch (method.getName()) {
+                case "confirmSelect", "queueDeclare" -> Future.succeededFuture();
+                case "exchangeDeclare" -> {
+                    if (arguments.length == 5) {
+                        assertEquals(List.of(EXCHANGE, "direct", true, true,
+                                        new JsonObject().put("x-dead-letter-exchange", EXCHANGE + ".DLX")),
+                                List.of(arguments));
+                    } else {
+                        assertEquals(List.of(EXCHANGE + ".DLX", "direct", true, false), List.of(arguments));
+                    }
+                    yield Future.succeededFuture();
+                }
+                case "queueBind" -> {
+                    assertEquals(List.of("configured-queue", "explicit-exchange", ROUTING_KEY, Map.of()),
+                            List.of(arguments));
+                    yield Future.succeededFuture();
+                }
+                default -> throw new AssertionError(method.getName());
+            };
+        });
+        registerExchangeFixture(client, ready.future());
+        try {
+            var startup = new RabbitPostStartup().postLoad().getFirst().subscribeAsCompletionStage();
+            assertFalse(startup.isDone());
+            assertTrue(calls.isEmpty());
+
+            ready.complete();
+
+            assertTrue(startup.getNow(false));
+            assertEquals(List.of("confirmSelect", "exchangeDeclare", "exchangeDeclare", "queueDeclare", "queueBind"),
+                    calls);
+            assertSame(client, RabbitMQModule.getExchangeClients().get(EXCHANGE));
+            assertTrue(RabbitPostStartup.getQueueConsumerFutures().get("configured-queue").succeeded());
+        } finally {
+            new RabbitMQPreDestroy().onDestroy();
+        }
+    }
+
+    @Test
+    void propagatesFailureFromExchangeRedeclarationWithoutStartingQueues() {
+        var calls = new ArrayList<String>();
+        var retryFailure = new IllegalStateException("exchange redeclaration failed");
+        RabbitMQClient client = proxy(RabbitMQClient.class, (instance, method, arguments) -> {
+            calls.add(method.getName());
+            return switch (method.getName()) {
+                case "confirmSelect", "exchangeDelete" -> Future.succeededFuture();
+                case "exchangeDeclare" -> {
+                    assertEquals(EXCHANGE, arguments[0]);
+                    yield arguments.length == 5 ? Future.failedFuture("exchange declaration failed")
+                            : Future.failedFuture(retryFailure);
+                }
+                default -> throw new AssertionError(method.getName());
+            };
+        });
+        registerExchangeFixture(client, Future.succeededFuture());
+        try {
+            var startup = new RabbitPostStartup().postLoad().getFirst().subscribeAsCompletionStage();
+            assertTrue(startup.isCompletedExceptionally());
+            assertSame(retryFailure, assertThrows(CompletionException.class, startup::join).getCause());
+            assertEquals(List.of("confirmSelect", "exchangeDeclare", "exchangeDelete", "exchangeDeclare"), calls);
+            assertTrue(RabbitPostStartup.getQueueConsumerFutures().isEmpty());
+        } finally {
+            new RabbitMQPreDestroy().onDestroy();
+        }
+    }
+
+    private static void registerExchangeFixture(RabbitMQClient client, Future<Void> ready) {
+        String root = "regression.coverage";
+        var definition = ConfiguredConsumer.class.getAnnotation(QueueDefinition.class);
+        var queue = definition.value();
+        RabbitMQPreStartup.getPackageRabbitMqConnections().put(root,
+                List.of(DeadLetterExchange.class.getAnnotation(RabbitConnectionOptions.class)));
+        RabbitMQPreStartup.getPackageExchanges().put(root + ".child", EXCHANGE);
+        RabbitMQPreStartup.getPackageExchanges().put(root + "unrelated", "unrelated-exchange");
+        RabbitMQPreStartup.getExchangeDefinitions().put(EXCHANGE, DeadLetterExchange.class.getAnnotation(QueueExchange.class));
+        RabbitMQPreStartup.getQueueExchangeNames().put(queue, EXCHANGE);
+        RabbitMQPreStartup.getQueueRoutingKeys().put(queue, ROUTING_KEY);
+        RabbitMQPreStartup.getQueueConsumerDefinitions().put(queue, definition);
+        RabbitMQPreStartup.getQueueConsumerClass().put(queue, ConfiguredConsumer.class);
+        RabbitMQModule.getPackageClients().put(root, client);
+        RabbitMQModule.getPackageConnectionFutures().put(root, ready);
     }
 
     @Test
@@ -275,4 +444,19 @@ class RabbitRegressionTest {
             throw new AssertionError("The test does not deliver messages");
         }
     }
+
+    @QueueDefinition(value = "configured-queue", exchange = "explicit-exchange",
+            options = @QueueOptions(durable = true, consumerExclusive = true, delete = true,
+                    singleConsumer = true, ttl = 5000, priority = 7, consumerCount = 0))
+    static class ConfiguredConsumer implements QueueConsumer {
+        @Override
+        public void consume(RabbitMQMessage message) {
+            throw new AssertionError("No consumers should be started");
+        }
+    }
+
+    @RabbitConnectionOptions(confirmPublishes = true)
+    @QueueExchange(value = EXCHANGE, exchangeType = QueueExchange.ExchangeType.Direct,
+            createDeadLetter = true, durable = true, autoDelete = true)
+    private static class DeadLetterExchange {}
 }
